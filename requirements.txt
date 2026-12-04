@@ -6,3 +6,4 @@ python-multipart
 itsdangerous
 pypdf
 python-docx
+boto3

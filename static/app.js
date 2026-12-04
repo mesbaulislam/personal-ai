@@ -190,6 +190,25 @@ if (removeFile) {
                     file
                 );
 
+                /* Phase 6 — the chat id is only used for the
+                   R2 key prefix. A real (numeric) chat id is
+                   sent when one exists; otherwise the server
+                   stores the file under "general". */
+                const uploadChat =
+                    typeof getCurrentChat === "function"
+                        ? getCurrentChat()
+                        : null;
+
+                if (
+                    uploadChat &&
+                    /^\d+$/.test(String(uploadChat.id))
+                ) {
+                    formData.append(
+                        "chat_id",
+                        String(uploadChat.id)
+                    );
+                }
+
                 const data =
                     await apiRequest(
                         "/upload-file",
@@ -199,11 +218,16 @@ if (removeFile) {
                         }
                     );
 
+                /* Phase 6 — data.file holds the R2 record
+                   (r2_key, filename, size_bytes, mime_type)
+                   when permanent storage is on, else null. */
                 selectedFile = {
                     name:
                         data.filename,
                     text:
-                        data.text
+                        data.text,
+                    r2:
+                        data.file || null
                 };
 if (filePreview) {
     filePreviewName.textContent =
@@ -215,7 +239,12 @@ if (filePreview) {
                 fileBtn.classList.remove("is-loading");
 
                 alert(
-                    `File loaded: ${data.filename}`
+                    `File loaded: ${data.filename}` +
+                    (
+                        data.r2_warning
+                            ? `\n\n${data.r2_warning}`
+                            : ""
+                    )
                 );
 
             } catch (error) {
@@ -479,6 +508,17 @@ window.addEventListener(
 const sendBtn =
     document.getElementById("sendBtn");
 
+const modelPicker =
+    document.getElementById("modelPicker");
+
+/* Phase 5.2: live-check status pill beside the model
+   picker (hidden until a model has been checked). */
+const modelCheckDot =
+    document.getElementById("modelCheckDot");
+
+const stopBtn =
+    document.getElementById("stopBtn");
+
 const voiceBtn =
     document.getElementById("voiceBtn");
 
@@ -626,6 +666,12 @@ const recentsSection =
 const recentsLabel =
     document.getElementById("recentsLabel");
 
+const trashList =
+    document.getElementById("trashList");
+
+const trashSection =
+    document.getElementById("trashSection");
+
 
 /* =========================================================
    STATE
@@ -635,61 +681,12 @@ let selectedImage = null;
 
 let chats = [];
 
+let trashedChats = [];
+
 let currentChatId =
     localStorage.getItem("personalAI_currentChat");
 
 let conversationHistory = [];
-
-// =========================
-// CHAT CONTEXT INDICATOR
-// =========================
-
-const contextIndicator =
-    document.createElement("div");
-
-contextIndicator.id =
-    "contextIndicator";
-
-contextIndicator.textContent =
-    "🧠 Context: 0 / 30 messages";
-
-contextIndicator.style.cssText = `
-    margin: 0 0 6px 4px;
-    font-size: 11px;
-    line-height: 1.3;
-    color: var(--muted-text, #888);
-    opacity: 0.72;
-`;
-
-const chatFormElement =
-    document.getElementById("chatForm");
-
-if (
-    chatFormElement &&
-    chatFormElement.parentElement
-) {
-    chatFormElement.parentElement.insertBefore(
-        contextIndicator,
-        chatFormElement
-    );
-}
-
-function updateContextIndicator() {
-
-    const count =
-        Array.isArray(conversationHistory)
-            ? Math.min(
-                conversationHistory.length,
-                30
-            )
-            : 0;
-
-    contextIndicator.textContent =
-        `🧠 Context: ${count} / 30 messages`;
-}
-
-updateContextIndicator();
-
 
 let searchInput = null;
 
@@ -794,11 +791,6 @@ applyAccent();
 
 let settingsPanel = null;
 
-let contextIndicatorEnabled =
-    localStorage.getItem(
-        "personalAI_contextIndicator"
-    ) !== "false";
-    
 let enterToSendEnabled =
     localStorage.getItem(
         "personalAI_enterToSend"
@@ -827,6 +819,129 @@ let privateModeEnabled =
     localStorage.getItem(
         "personalAI_privateMode"
     ) === "true";
+
+/* =========================================================
+   PHASE 1 — MODEL + STREAMING STATE
+   ========================================================= */
+
+let availableModels = [];
+
+/* Phase 5.1: no default model — built-in providers were
+   removed. A saved value is kept only if it is a valid
+   custom-provider model ("custom::<provider>::<model>");
+   anything else (e.g. an old built-in model id) is
+   discarded. */
+let currentModel =
+    localStorage.getItem("personalAI_model") || "";
+
+if (
+    currentModel &&
+    !currentModel.startsWith("custom::")
+) {
+    currentModel = "";
+    localStorage.setItem("personalAI_model", "");
+}
+
+let currentCreativity = (() => {
+    const saved = parseInt(
+        localStorage.getItem(
+            "personalAI_creativity"
+        ) || "50",
+        10
+    );
+    return isNaN(saved)
+        ? 50
+        : Math.max(0, Math.min(100, saved));
+})();
+
+let currentAnswerLength =
+    localStorage.getItem(
+        "personalAI_answerLength"
+    ) || "medium";
+
+if (
+    ["short", "medium", "long"].indexOf(
+        currentAnswerLength
+    ) < 0
+) {
+    currentAnswerLength = "medium";
+}
+
+/* =========================================================
+   PHASE 3 — PERSONA + CUSTOM INSTRUCTIONS
+   ========================================================= */
+
+const PERSONAS = [
+    {
+        id: "default",
+        label: "Default",
+    },
+    {
+        id: "teacher",
+        label: "Teacher",
+    },
+    {
+        id: "programmer",
+        label: "Programmer",
+    },
+    {
+        id: "bengali_friend",
+        label: "Bengali Friend",
+    },
+];
+
+let currentPersona =
+    localStorage.getItem(
+        "personalAI_persona"
+    ) || "default";
+
+if (
+    !PERSONAS.some(
+        persona => persona.id === currentPersona
+    )
+) {
+    currentPersona = "default";
+}
+
+let customInstructions =
+    localStorage.getItem(
+        "personalAI_customInstructions"
+    ) || "";
+
+/* Attach persona + custom instructions to any AI
+   request, so the backend can build the system prompt. */
+function appendAiPersonalization(formData) {
+
+    formData.append(
+        "persona",
+        currentPersona || "default"
+    );
+
+    formData.append(
+        "custom_instructions",
+        customInstructions || ""
+    );
+}
+
+function isBengaliText(text) {
+    return /[\u0980-\u09FF]/.test(
+        String(text || "")
+    );
+}
+
+let chatModels = (() => {
+    try {
+        return JSON.parse(
+            localStorage.getItem(
+                "personalAI_chatModels"
+            ) || "{}"
+        ) || {};
+    } catch (error) {
+        return {};
+    }
+})();
+
+let streamController = null;
 
 const privateModeBtn =
     document.getElementById(
@@ -886,7 +1001,6 @@ if (privateModeBtn) {
 
                 conversationHistory = [];
 
-                updateContextIndicator();
 
                 renderMessages(null);
             }
@@ -951,19 +1065,6 @@ if (webSearchBtn) {
         }
     );
 }
-function applyContextIndicatorSetting() {
-
-    if (!contextIndicator) {
-        return;
-    }
-
-    contextIndicator.style.display =
-        contextIndicatorEnabled
-            ? "block"
-            : "none";
-}
-
-
 function applyMessageTimestampSetting() {
 
     document
@@ -979,7 +1080,6 @@ function applyMessageTimestampSetting() {
 }
 
 
-applyContextIndicatorSetting();
 
 
 function injectSettingsStyles() {
@@ -999,31 +1099,66 @@ function injectSettingsStyles() {
         "personal-ai-settings-styles";
 
     style.textContent = `
+        /* Phase 5: ChatGPT-style left-side drawer — the
+           backdrop fades in, the panel slides in from the
+           left over ~220ms. Wider than the old centered
+           430px modal, full height. (Phase 4.2 put it on
+           the right; moved left because the chat history
+           sidebar lives on the left.) */
+        @keyframes personal-ai-settings-fade-in {
+            from { opacity: 0; }
+            to { opacity: 1; }
+        }
+
+        @keyframes personal-ai-settings-slide-in {
+            from {
+                opacity: 0;
+                transform: translateX(-48px);
+            }
+            to {
+                opacity: 1;
+                transform: translateX(0);
+            }
+        }
+
         .personal-ai-settings-overlay {
             position: fixed;
             inset: 0;
             z-index: 6000;
             display: flex;
-            align-items: center;
-            justify-content: center;
-            padding: 18px;
+            align-items: stretch;
+            justify-content: flex-start;
             box-sizing: border-box;
             background: rgba(0, 0, 0, 0.42);
             backdrop-filter: blur(3px);
             -webkit-backdrop-filter: blur(3px);
+            animation: personal-ai-settings-fade-in 200ms ease-out;
+        }
+
+        /* Phase 4.2 safety: never let a display rule beat
+           the hidden attribute on the drawer (the same
+           defect fixed for the image dialog in 4.1). */
+        .personal-ai-settings-overlay[hidden],
+        .personal-ai-settings-panel[hidden] {
+            display: none !important;
         }
 
         .personal-ai-settings-panel {
-            width: min(92vw, 430px);
-            max-height: min(82vh, 620px);
+            width: min(94vw, 520px);
+            height: 100%;
+            max-height: none;
             overflow-y: auto;
             box-sizing: border-box;
             padding: 18px;
             border: 1px solid var(--border);
-            border-radius: 16px;
+            border-left: 0;
+            border-radius: 0 16px 16px 0;
             background: var(--card);
             color: var(--text);
-            box-shadow: 0 20px 55px rgba(0, 0, 0, 0.28);
+            box-shadow: 18px 0 60px rgba(0, 0, 0, 0.35);
+            transform-origin: left center;
+            will-change: transform, opacity;
+            animation: personal-ai-settings-slide-in 220ms ease-out;
         }
 
         .personal-ai-settings-head {
@@ -1112,15 +1247,52 @@ function injectSettingsStyles() {
             filter: brightness(1.06);
         }
 
-        @media (max-width: 700px) {
-            .personal-ai-settings-overlay {
-                padding: 12px;
-            }
+        .personal-ai-settings-input {
+            width: 100%;
+            box-sizing: border-box;
+            margin-top: 7px;
+            padding: 9px 10px;
+            border: 1px solid var(--border);
+            border-radius: 9px;
+            background: var(--card);
+            color: var(--text);
+            font-size: 13px;
+        }
 
+        .personal-ai-settings-textarea {
+            min-height: 74px;
+            resize: vertical;
+            line-height: 1.5;
+        }
+
+        .personal-ai-settings-full-row {
+            display: block;
+        }
+
+        .personal-ai-settings-range {
+            flex-shrink: 0;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .personal-ai-settings-range input[type="range"] {
+            width: 110px;
+            accent-color: var(--accent);
+            cursor: pointer;
+        }
+
+        .personal-ai-settings-range-value {
+            min-width: 34px;
+            text-align: right;
+            font-size: 12px;
+            font-weight: 600;
+        }
+
+        @media (max-width: 700px) {
             .personal-ai-settings-panel {
-                width: 100%;
-                max-height: 86vh;
-                border-radius: 14px;
+                width: 100vw;
+                border-radius: 0;
             }
         }
     `;
@@ -1139,7 +1311,452 @@ function closeSettingsPanel() {
 }
 
 
-function openSettingsPanel() {
+/* ---------- Providers section (Phase 5.1) ----------
+   Phase 5.1: built-in providers were removed completely —
+   this section lists ONLY the providers the user adds.
+   A provider is just a name + base URL + API key
+   (optional). The model is picked AFTER selecting the
+   provider (fetched /models list or a typed model ID).
+   The key lives only in this browser (localStorage). */
+
+async function testCustomProvider(provider) {
+    const base = provider.baseUrl.replace(/\/+$/, "");
+    const modelsUrl = base + "/models";
+    const chatUrl = base + "/chat/completions";
+
+    const statusText = status => {
+        if (status === 401) {
+            return (
+                "চাবি ভুল বা মেয়াদ শেষ (401) — "
+                + "চাবিটা আবার দেখো।"
+            );
+        }
+
+        if (status === 404) {
+            return (
+                "মডেল বা ঠিকানা পাওয়া যায়নি (404) — "
+                + "Base URL আর মডেলের নাম দেখো।"
+            );
+        }
+
+        if (status === 429) {
+            return (
+                "বেশি request (429) — একটু পরে আবার "
+                + "চেষ্টা করো।"
+            );
+        }
+
+        return (
+            "কানেক্ট হয়নি (" + status + ") — "
+            + "Base URL দেখো।"
+        );
+    };
+
+    /* Step 1: GET {base}/models (key only if given). A
+       good list also feeds the model picker. */
+    try {
+        const controller = new AbortController();
+        const timer = setTimeout(
+            () => controller.abort(),
+            15000
+        );
+
+        let response;
+
+        const modelHeaders = {};
+
+        if ((provider.apiKey || "").trim()) {
+            modelHeaders["Authorization"] =
+                "Bearer " + provider.apiKey;
+        }
+
+        try {
+            response = await fetch(modelsUrl, {
+                method: "GET",
+                headers: modelHeaders,
+                signal: controller.signal,
+            });
+        } finally {
+            clearTimeout(timer);
+        }
+
+        if (response.ok) {
+            /* Remember the list: the model picker uses it. */
+            try {
+                const ids = providerModelIdsFromResponse(
+                    await response.json()
+                );
+
+                if (ids.length) {
+                    providerModelsCache[provider.id] = ids;
+                }
+            } catch (error) {
+                /* A list we cannot read is fine — Test
+                   already proved the connection. */
+            }
+
+            return { ok: true, message: "কানেক্ট হয়েছে" };
+        }
+
+        /* No usable /models route here: fall through to
+           the chat probe below. */
+    } catch (error) {
+        /* Network/CORS failure on /models: try the chat
+           probe — a missing /models route fails here too,
+           but a working chat endpoint still proves the
+           provider. */
+    }
+
+    /* Step 2 (fallback): a minimal 1-token chat
+       completion with a dummy model id. A 404/400 here
+       means the endpoint + key were accepted and only
+       the (fake) model was rejected — the provider
+       works, the user just types a real model ID later.
+       Only a 401 means the key is wrong. */
+    try {
+        const controller = new AbortController();
+        const timer = setTimeout(
+            () => controller.abort(),
+            15000
+        );
+
+        let response;
+
+        const chatHeaders = {
+            "Content-Type": "application/json",
+        };
+
+        if ((provider.apiKey || "").trim()) {
+            chatHeaders["Authorization"] =
+                "Bearer " + provider.apiKey;
+        }
+
+        try {
+            response = await fetch(chatUrl, {
+                method: "POST",
+                headers: chatHeaders,
+                body: JSON.stringify({
+                    model: "test",
+                    messages: [
+                        { role: "user", content: "ping" },
+                    ],
+                    max_tokens: 1,
+                }),
+                signal: controller.signal,
+            });
+        } finally {
+            clearTimeout(timer);
+        }
+
+        if (response.ok) {
+            return { ok: true, message: "কানেক্ট হয়েছে" };
+        }
+
+        if (
+            response.status === 404 ||
+            response.status === 400
+        ) {
+            return {
+                ok: true,
+                message:
+                    "কানেক্ট হয়েছে (মডেলের লিস্ট আনা "
+                    + "যায়নি — মডেল আইডি লিখে ব্যবহার "
+                    + "করো)",
+            };
+        }
+
+        return {
+            ok: false,
+            message: statusText(response.status),
+        };
+    } catch (error) {
+        return {
+            ok: false,
+            message:
+                "ব্রাউজার থেকে সরাসরি যোগাযোগ করা "
+                + "যায়নি — ঠিকানা দেখো (কিছু provider "
+                + "ব্রাউজার থেকে সরাসরি কল বন্ধ রাখে)।",
+        };
+    }
+}
+
+function buildProvidersSection() {
+    const section = document.createElement("div");
+    section.className = "personal-ai-settings-section";
+    section.id = "providersSection";
+
+    const title = document.createElement("div");
+    title.className = "personal-ai-settings-section-title";
+    title.textContent = "Providers";
+    section.appendChild(title);
+
+    const intro = document.createElement("div");
+    intro.className = "personal-ai-provider-note";
+    intro.textContent =
+        "যেকোনো OpenAI-compatible provider যোগ করো — "
+        + "নাম, Base URL আর API key (key না থাকলে খালি "
+        + "রাখা যায়)। মডেল পরে বাছবে: provider সিলেক্ট "
+        + "করলে তার মডেলের লিস্ট আসবে, বা মডেল আইডি "
+        + "লিখে ব্যবহার করতে পারবে। চাবি শুধু এই "
+        + "ব্রাউজারে থাকে, সার্ভারে যায় না।";
+    section.appendChild(intro);
+
+    /* Phase 5.1: no built-in providers any more — this
+       section lists only the providers the user adds. */
+
+    /* Custom providers list (re-rendered on add/remove). */
+    const listWrap = document.createElement("div");
+    section.appendChild(listWrap);
+
+    function renderCustomList() {
+        listWrap.innerHTML = "";
+
+        const providers = loadCustomProviders();
+
+        if (!providers.length) {
+            const empty = document.createElement("div");
+            empty.className = "personal-ai-provider-note";
+            empty.textContent =
+                "এখনো কোনো custom provider যোগ করা "
+                + "হয়নি।";
+            listWrap.appendChild(empty);
+            return;
+        }
+
+        providers.forEach(provider => {
+            const card = document.createElement("div");
+            card.className = "personal-ai-provider-card";
+            card.setAttribute(
+                "data-custom-provider",
+                provider.id
+            );
+
+            const head = document.createElement("div");
+            head.className =
+                "personal-ai-provider-card-head";
+
+            const nameEl = document.createElement("div");
+            nameEl.className = "personal-ai-provider-name";
+            nameEl.textContent = provider.name;
+
+            const actions = document.createElement("div");
+            actions.className =
+                "personal-ai-provider-actions";
+
+            const statusEl = document.createElement("div");
+            statusEl.className =
+                "personal-ai-provider-status";
+
+            const testBtn = document.createElement("button");
+            testBtn.type = "button";
+            testBtn.className = "personal-ai-settings-action";
+            testBtn.textContent = "Test";
+
+            testBtn.addEventListener(
+                "click",
+                async () => {
+                    testBtn.disabled = true;
+                    testBtn.textContent = "Testing…";
+                    statusEl.textContent = "";
+                    statusEl.className =
+                        "personal-ai-provider-status";
+
+                    const result =
+                        await testCustomProvider(provider);
+
+                    statusEl.textContent = result.message;
+                    statusEl.classList.add(
+                        result.ok ? "ok" : "bad"
+                    );
+
+                    testBtn.disabled = false;
+                    testBtn.textContent = "Test";
+                }
+            );
+
+            /* Remove deletes the WHOLE provider (and its
+               stored key) — two clicks to confirm.
+               Individual models cannot be removed. */
+            const removeBtn =
+                document.createElement("button");
+            removeBtn.type = "button";
+            removeBtn.className =
+                "personal-ai-settings-action";
+            removeBtn.textContent = "Remove";
+            removeBtn.setAttribute(
+                "data-remove-provider",
+                provider.id
+            );
+
+            removeBtn.addEventListener(
+                "click",
+                () => {
+                    if (
+                        removeBtn.getAttribute(
+                            "data-confirm"
+                        ) === "1"
+                    ) {
+                        removeCustomProvider(provider.id);
+                        renderCustomList();
+                        populateModelPicker();
+                        return;
+                    }
+
+                    removeBtn.setAttribute(
+                        "data-confirm",
+                        "1"
+                    );
+                    removeBtn.textContent =
+                        "নিশ্চিত? মুছে ফেলো";
+
+                    setTimeout(() => {
+                        if (removeBtn.isConnected) {
+                            removeBtn.removeAttribute(
+                                "data-confirm"
+                            );
+                            removeBtn.textContent = "Remove";
+                        }
+                    }, 5000);
+                }
+            );
+
+            actions.appendChild(testBtn);
+            actions.appendChild(removeBtn);
+            head.appendChild(nameEl);
+            head.appendChild(actions);
+            card.appendChild(head);
+
+            const meta = document.createElement("div");
+            meta.className = "personal-ai-provider-meta";
+            meta.textContent = provider.baseUrl;
+            card.appendChild(meta);
+            card.appendChild(statusEl);
+
+            listWrap.appendChild(card);
+        });
+    }
+
+    renderCustomList();
+
+    /* Add-provider form. */
+    const form = document.createElement("div");
+    form.className = "personal-ai-provider-form";
+
+    const nameLabel = document.createElement("label");
+    nameLabel.textContent = "নাম";
+    const nameInput = document.createElement("input");
+    nameInput.type = "text";
+    nameInput.className = "personal-ai-settings-input";
+    nameInput.placeholder = "যেমন: Groq";
+    nameInput.setAttribute("aria-label", "Provider name");
+
+    const urlLabel = document.createElement("label");
+    urlLabel.textContent = "Base URL";
+    const urlInput = document.createElement("input");
+    urlInput.type = "text";
+    urlInput.className = "personal-ai-settings-input";
+    urlInput.placeholder =
+        "https://api.groq.com/openai/v1";
+    urlInput.setAttribute("aria-label", "Base URL");
+
+    const keyLabel = document.createElement("label");
+    keyLabel.textContent = "API key (optional)";
+    const keyInput = document.createElement("input");
+    keyInput.type = "password";
+    keyInput.className = "personal-ai-settings-input";
+    keyInput.placeholder = "API key (না থাকলে খালি রাখো)";
+    keyInput.setAttribute("aria-label", "API key");
+    keyInput.setAttribute("autocomplete", "off");
+
+    const errorEl = document.createElement("div");
+    errorEl.className = "personal-ai-provider-error";
+
+    const addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "personal-ai-settings-action";
+    addBtn.textContent = "Add Provider";
+
+    addBtn.addEventListener("click", () => {
+        const name = nameInput.value.trim();
+        const baseUrl = urlInput.value.trim();
+        /* Phase 5.1: API key is optional, and no model
+           IDs are asked here — the model is picked after
+           selecting the provider. */
+        const apiKey = keyInput.value.trim();
+
+        if (!name) {
+            errorEl.textContent =
+                "Provider-এর একটা নাম দাও।";
+            return;
+        }
+
+        if (!/^https?:\/\//i.test(baseUrl)) {
+            errorEl.textContent =
+                "Base URL http:// বা https:// দিয়ে শুরু "
+                + "হতে হবে।";
+            return;
+        }
+
+        const providers = loadCustomProviders();
+
+        const newProvider = {
+            id:
+                "custom-"
+                + Date.now().toString(36)
+                + "-"
+                + Math.floor(
+                    Math.random() * 1000000
+                ).toString(36),
+            name: name,
+            baseUrl: baseUrl.replace(/\/+$/, ""),
+            apiKey: apiKey,
+        };
+
+        providers.push(newProvider);
+
+        saveCustomProviders(providers);
+
+        nameInput.value = "";
+        urlInput.value = "";
+        keyInput.value = "";
+        errorEl.textContent = "";
+
+        renderCustomList();
+        populateModelPicker();
+
+        /* First provider added: guide the user straight
+           to picking a model for it. */
+        if (providers.length === 1) {
+            closeSettingsPanel();
+            openModelChooser(newProvider.id);
+        }
+    });
+
+    form.appendChild(nameLabel);
+    form.appendChild(nameInput);
+    form.appendChild(urlLabel);
+    form.appendChild(urlInput);
+    form.appendChild(keyLabel);
+    form.appendChild(keyInput);
+    form.appendChild(errorEl);
+    form.appendChild(addBtn);
+    section.appendChild(form);
+
+    const warn = document.createElement("div");
+    warn.className = "personal-ai-provider-note";
+    warn.textContent =
+        "সতর্কতা: চাবি শুধু তোমার ব্রাউজারে থাকে "
+        + "(localStorage) — সার্ভারে, D1-এ বা কোথাও "
+        + "আপলোড হয় না। স্ক্রিনশট শেয়ার করার সময় "
+        + "চাবি দেখিও না।";
+    section.appendChild(warn);
+
+    return section;
+}
+
+/* Phase 7: optional scrollToTitle — "AI Personality" for the
+   profile menu's Personalization item, "About" for Help. */
+function openSettingsPanel(scrollToTitle) {
 
     closeSettingsPanel();
     injectSettingsStyles();
@@ -1267,10 +1884,10 @@ function openSettingsPanel() {
 
     const updateThemeAction =
         () => {
-            themeAction.textContent =
+            themeAction.innerHTML =
                 currentTheme === "dark"
-                    ? "🌙 Dark Mode"
-                    : "☀️ Light Mode";
+                    ? `<svg class="settings-row-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 13.5A8.5 8.5 0 0 1 10.5 4 8.5 8.5 0 1 0 20 13.5Z"/></svg><span>Dark Mode</span>`
+                    : `<svg class="settings-row-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 20v2M2.5 12H5M19 12h2.5M5.2 5.2l1.6 1.6M17.2 17.2l1.6 1.6M18.8 5.2l-1.6 1.6M6.8 17.2l-1.6 1.6"/></svg><span>Light Mode</span>`;
         };
 
     updateThemeAction();
@@ -1323,8 +1940,10 @@ const accentName =
 accentName.className =
     "personal-ai-settings-row-title";
 
-accentName.textContent =
-    "🎨 Accent Color";
+accentName.innerHTML = `
+    <svg class="settings-row-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3s6 6.6 6 11a6 6 0 0 1-12 0c0-4.4 6-11 6-11Z"/></svg>
+    <span>Accent Color</span>
+`;
 
 const accentSubtitle =
     document.createElement("div");
@@ -1526,8 +2145,10 @@ const fontSizeName =
 fontSizeName.className =
     "personal-ai-settings-row-title";
 
-fontSizeName.textContent =
-    "🔤 Font Size";
+fontSizeName.innerHTML = `
+    <svg class="settings-row-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20 9 4l5 16"/><path d="M6.6 14h4.8"/></svg>
+    <span>Font Size</span>
+`;
 
 const fontSizeSubtitle =
     document.createElement("div");
@@ -1607,82 +2228,6 @@ appearanceSection.appendChild(
     chatTitle.textContent =
         "Chat";
 
-    const contextRow =
-        document.createElement("div");
-
-    contextRow.className =
-        "personal-ai-settings-row";
-
-    const contextInfo =
-        document.createElement("div");
-
-    contextInfo.className =
-        "personal-ai-settings-row-main";
-
-    const contextName =
-        document.createElement("div");
-
-    contextName.className =
-        "personal-ai-settings-row-title";
-
-    contextName.textContent =
-        "🧠 Context Indicator";
-
-    const contextSubtitle =
-        document.createElement("div");
-
-    contextSubtitle.className =
-        "personal-ai-settings-row-subtitle";
-
-    contextSubtitle.textContent =
-        "Shows the current conversation context.";
-
-    contextInfo.appendChild(contextName);
-    contextInfo.appendChild(
-        contextSubtitle
-    );
-
-    const contextAction =
-        document.createElement("button");
-
-    contextAction.type = "button";
-    contextAction.className =
-        "personal-ai-settings-action";
-
-    const updateContextAction =
-        () => {
-            contextAction.textContent =
-                contextIndicatorEnabled
-                    ? "On"
-                    : "Off";
-        };
-
-    updateContextAction();
-
-    contextAction.addEventListener(
-        "click",
-        () => {
-
-            contextIndicatorEnabled =
-                !contextIndicatorEnabled;
-
-            localStorage.setItem(
-                "personalAI_contextIndicator",
-                String(
-                    contextIndicatorEnabled
-                )
-            );
-
-            applyContextIndicatorSetting();
-            updateContextAction();
-        }
-    );
-
-    contextRow.appendChild(contextInfo);
-    contextRow.appendChild(
-        contextAction
-    );
-
     const timestampRow =
         document.createElement("div");
 
@@ -1701,8 +2246,10 @@ appearanceSection.appendChild(
     timestampName.className =
         "personal-ai-settings-row-title";
 
-    timestampName.textContent =
-        "🕐 Message Timestamp";
+    timestampName.innerHTML = `
+        <svg class="settings-row-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+        <span>Message Timestamp</span>
+    `;
 
     const timestampSubtitle =
         document.createElement("div");
@@ -1782,8 +2329,10 @@ const enterName =
 enterName.className =
     "personal-ai-settings-row-title";
 
-enterName.textContent =
-    "↵ Enter to Send";
+enterName.innerHTML = `
+    <svg class="settings-row-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6v6a4 4 0 0 1-4 4H6"/><path d="m10 12-4 4 4 4"/></svg>
+    <span>Enter to Send</span>
+`;
 
 const enterSubtitle =
     document.createElement("div");
@@ -1837,7 +2386,6 @@ enterRow.appendChild(enterAction);
 
 chatSection.appendChild(enterRow);
     chatSection.appendChild(chatTitle);
-    chatSection.appendChild(contextRow);
     chatSection.appendChild(timestampRow);
 
   const autoScrollRow =
@@ -1858,8 +2406,10 @@ const autoScrollName =
 autoScrollName.className =
     "personal-ai-settings-row-title";
 
-autoScrollName.textContent =
-    "📜 Auto Scroll";
+autoScrollName.innerHTML = `
+    <svg class="settings-row-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6"/><path d="M12 15v4M10 17.5l2 2 2-2"/></svg>
+    <span>Auto Scroll</span>
+`;
 
 const autoScrollSubtitle =
     document.createElement("div");
@@ -1941,8 +2491,10 @@ const notificationsName =
 notificationsName.className =
     "personal-ai-settings-row-title";
 
-notificationsName.textContent =
-    "🔔 Notifications";
+notificationsName.innerHTML = `
+    <svg class="settings-row-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 6-2.5 7-2.5 7h17S18 15 18 9Z"/><path d="M10 20a2.2 2.2 0 0 0 4 0"/></svg>
+    <span>Notifications</span>
+`;
 
 const notificationsSubtitle =
     document.createElement("div");
@@ -2095,7 +2647,6 @@ privateModeAction.addEventListener(
 
             conversationHistory = [];
 
-            updateContextIndicator();
 
             renderMessages(null);
         }
@@ -2132,8 +2683,10 @@ const webSearchName =
 webSearchName.className =
     "personal-ai-settings-row-title";
 
-webSearchName.textContent =
-    "🌐 Web Search";
+webSearchName.innerHTML = `
+    <svg class="settings-row-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+    <span>Web Search</span>
+`;
 
 const webSearchSubtitle =
     document.createElement("div");
@@ -2202,6 +2755,430 @@ chatSection.appendChild(
     webSearchRow
 );
 
+    /* PHASE 4 — Voice Replies: read AI replies aloud
+       automatically (browser speech, free). One row in
+       the existing style; nothing else here moves. */
+    const voiceRow =
+        document.createElement("div");
+
+    voiceRow.className =
+        "personal-ai-settings-row";
+
+    const voiceInfo =
+        document.createElement("div");
+
+    voiceInfo.className =
+        "personal-ai-settings-row-main";
+
+    const voiceName =
+        document.createElement("div");
+
+    voiceName.className =
+        "personal-ai-settings-row-title";
+
+    voiceName.innerHTML = `
+        <svg class="settings-row-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 19V5L7.5 9.5Z"/><path d="M16 9a4.5 4.5 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></svg>
+        <span>Voice Replies</span>
+    `;
+
+    const voiceSubtitle =
+        document.createElement("div");
+
+    voiceSubtitle.className =
+        "personal-ai-settings-row-subtitle";
+
+    voiceSubtitle.textContent =
+        "Read AI replies aloud automatically.";
+
+    voiceInfo.appendChild(voiceName);
+    voiceInfo.appendChild(voiceSubtitle);
+
+    const voiceAction =
+        document.createElement("button");
+
+    voiceAction.type = "button";
+
+    voiceAction.className =
+        "personal-ai-settings-action";
+
+    const updateVoiceAction =
+        () => {
+            voiceAction.textContent =
+                autoReadEnabled
+                    ? "On"
+                    : "Off";
+        };
+
+    updateVoiceAction();
+
+    voiceAction.addEventListener(
+        "click",
+        () => {
+            autoReadEnabled =
+                !autoReadEnabled;
+
+            localStorage.setItem(
+                "personalAI_autoRead",
+                String(autoReadEnabled)
+            );
+
+            updateVoiceAction();
+        }
+    );
+
+    voiceRow.appendChild(voiceInfo);
+    voiceRow.appendChild(voiceAction);
+
+    chatSection.appendChild(voiceRow);
+
+    const creativityRow =
+        document.createElement("div");
+
+    creativityRow.className =
+        "personal-ai-settings-row";
+
+    const creativityInfo =
+        document.createElement("div");
+
+    creativityInfo.className =
+        "personal-ai-settings-row-main";
+
+    const creativityName =
+        document.createElement("div");
+
+    creativityName.className =
+        "personal-ai-settings-row-title";
+
+    creativityName.innerHTML = `
+        <svg class="settings-row-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 13.7 8l4.6 1.7-4.6 1.7L12 16l-1.7-4.6L5.7 9.7 10.3 8Z"/><path d="M18.5 15.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8Z"/></svg>
+        <span>Creativity</span>
+    `;
+
+    const creativitySubtitle =
+        document.createElement("div");
+
+    creativitySubtitle.className =
+        "personal-ai-settings-row-subtitle";
+
+    creativitySubtitle.textContent =
+        "Higher values give more creative, varied answers.";
+
+    creativityInfo.appendChild(creativityName);
+    creativityInfo.appendChild(creativitySubtitle);
+
+    const creativityAction =
+        document.createElement("div");
+
+    creativityAction.className =
+        "personal-ai-settings-range";
+
+    const creativitySlider =
+        document.createElement("input");
+
+    creativitySlider.type = "range";
+    creativitySlider.min = "0";
+    creativitySlider.max = "100";
+    creativitySlider.step = "5";
+    creativitySlider.value = String(currentCreativity);
+    creativitySlider.setAttribute(
+        "aria-label",
+        "Creativity"
+    );
+
+    const creativityValue =
+        document.createElement("span");
+
+    creativityValue.className =
+        "personal-ai-settings-range-value";
+
+    const updateCreativityValue =
+        () => {
+            creativityValue.textContent =
+                String(currentCreativity) + "%";
+        };
+
+    updateCreativityValue();
+
+    creativitySlider.addEventListener(
+        "input",
+        () => {
+            currentCreativity = parseInt(
+                creativitySlider.value,
+                10
+            ) || 0;
+
+            localStorage.setItem(
+                "personalAI_creativity",
+                String(currentCreativity)
+            );
+
+            updateCreativityValue();
+        }
+    );
+
+    creativityAction.appendChild(creativitySlider);
+    creativityAction.appendChild(creativityValue);
+
+    creativityRow.appendChild(creativityInfo);
+    creativityRow.appendChild(creativityAction);
+
+    chatSection.appendChild(creativityRow);
+
+    const answerLengthRow =
+        document.createElement("div");
+
+    answerLengthRow.className =
+        "personal-ai-settings-row";
+
+    const answerLengthInfo =
+        document.createElement("div");
+
+    answerLengthInfo.className =
+        "personal-ai-settings-row-main";
+
+    const answerLengthName =
+        document.createElement("div");
+
+    answerLengthName.className =
+        "personal-ai-settings-row-title";
+
+    answerLengthName.innerHTML = `
+        <svg class="settings-row-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="9" width="19" height="7" rx="1.5"/><path d="M7 9v3M11 9v3M15 9v3"/></svg>
+        <span>Answer Length</span>
+    `;
+
+    const answerLengthSubtitle =
+        document.createElement("div");
+
+    answerLengthSubtitle.className =
+        "personal-ai-settings-row-subtitle";
+
+    answerLengthSubtitle.textContent =
+        "Short, Medium or Long answers.";
+
+    answerLengthInfo.appendChild(answerLengthName);
+    answerLengthInfo.appendChild(answerLengthSubtitle);
+
+    const answerLengthAction =
+        document.createElement("button");
+
+    answerLengthAction.type = "button";
+    answerLengthAction.className =
+        "personal-ai-settings-action";
+
+    const updateAnswerLengthAction =
+        () => {
+            const labels = {
+                short: "Short",
+                medium: "Medium",
+                long: "Long",
+            };
+
+            answerLengthAction.textContent =
+                labels[currentAnswerLength];
+        };
+
+    updateAnswerLengthAction();
+
+    answerLengthAction.addEventListener(
+        "click",
+        () => {
+            if (currentAnswerLength === "short") {
+                currentAnswerLength = "medium";
+            } else if (
+                currentAnswerLength === "medium"
+            ) {
+                currentAnswerLength = "long";
+            } else {
+                currentAnswerLength = "short";
+            }
+
+            localStorage.setItem(
+                "personalAI_answerLength",
+                currentAnswerLength
+            );
+
+            updateAnswerLengthAction();
+        }
+    );
+
+    answerLengthRow.appendChild(answerLengthInfo);
+    answerLengthRow.appendChild(answerLengthAction);
+
+    chatSection.appendChild(answerLengthRow);
+
+    /* -----------------------------------------
+       PHASE 3 — AI PERSONALITY SECTION
+       Persona picker + custom instructions.
+       ----------------------------------------- */
+
+    const personalitySection =
+        document.createElement("div");
+
+    personalitySection.className =
+        "personal-ai-settings-section";
+
+    const personalityTitle =
+        document.createElement("div");
+
+    personalityTitle.className =
+        "personal-ai-settings-section-title";
+
+    personalityTitle.textContent =
+        "AI Personality";
+
+    personalitySection.appendChild(
+        personalityTitle
+    );
+
+    const personaRow =
+        document.createElement("div");
+
+    personaRow.className =
+        "personal-ai-settings-row";
+
+    const personaInfo =
+        document.createElement("div");
+
+    personaInfo.className =
+        "personal-ai-settings-row-main";
+
+    const personaName =
+        document.createElement("div");
+
+    personaName.className =
+        "personal-ai-settings-row-title";
+
+    personaName.innerHTML = `
+        <svg class="settings-row-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5c.8 1 2 1.5 3.5 1.5s2.7-.5 3.5-1.5"/><path d="M9 9.6h.01M15 9.6h.01"/></svg>
+        <span>Persona</span>
+    `;
+
+    const personaSubtitle =
+        document.createElement("div");
+
+    personaSubtitle.className =
+        "personal-ai-settings-row-subtitle";
+
+    personaSubtitle.textContent =
+        "How the AI talks to you.";
+
+    personaInfo.appendChild(personaName);
+    personaInfo.appendChild(personaSubtitle);
+
+    const personaSelect =
+        document.createElement("select");
+
+    personaSelect.className =
+        "personal-ai-settings-input";
+    personaSelect.style.width = "auto";
+    personaSelect.style.marginTop = "0";
+    personaSelect.setAttribute(
+        "aria-label",
+        "Persona"
+    );
+
+    PERSONAS.forEach(persona => {
+        const option =
+            document.createElement("option");
+        option.value = persona.id;
+        option.textContent = persona.label;
+        personaSelect.appendChild(option);
+    });
+
+    personaSelect.value = currentPersona;
+
+    personaSelect.addEventListener(
+        "change",
+        () => {
+            currentPersona =
+                personaSelect.value || "default";
+
+            localStorage.setItem(
+                "personalAI_persona",
+                currentPersona
+            );
+        }
+    );
+
+    personaRow.appendChild(personaInfo);
+    personaRow.appendChild(personaSelect);
+
+    personalitySection.appendChild(personaRow);
+
+    const instructionsRow =
+        document.createElement("div");
+
+    instructionsRow.className =
+        "personal-ai-settings-row " +
+        "personal-ai-settings-full-row";
+
+    const instructionsInfo =
+        document.createElement("div");
+
+    instructionsInfo.className =
+        "personal-ai-settings-row-main";
+
+    const instructionsName =
+        document.createElement("div");
+
+    instructionsName.className =
+        "personal-ai-settings-row-title";
+
+    instructionsName.innerHTML = `
+        <svg class="settings-row-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M14 3v6h6"/><path d="M9 14h6M9 17.5h4"/></svg>
+        <span>Custom Instructions</span>
+    `;
+
+    const instructionsSubtitle =
+        document.createElement("div");
+
+    instructionsSubtitle.className =
+        "personal-ai-settings-row-subtitle";
+
+    instructionsSubtitle.textContent =
+        "Always followed — e.g. “always answer in Bengali”. " +
+        "Works together with the persona.";
+
+    instructionsInfo.appendChild(instructionsName);
+    instructionsInfo.appendChild(instructionsSubtitle);
+
+    const instructionsInput =
+        document.createElement("textarea");
+
+    instructionsInput.className =
+        "personal-ai-settings-input " +
+        "personal-ai-settings-textarea";
+
+    instructionsInput.placeholder =
+        "e.g. Always answer in Bengali, keep answers short";
+
+    instructionsInput.value =
+        customInstructions;
+
+    instructionsInput.setAttribute(
+        "aria-label",
+        "Custom instructions"
+    );
+
+    instructionsInput.addEventListener(
+        "input",
+        () => {
+            customInstructions =
+                instructionsInput.value;
+
+            localStorage.setItem(
+                "personalAI_customInstructions",
+                customInstructions
+            );
+        }
+    );
+
+    instructionsRow.appendChild(instructionsInfo);
+    instructionsRow.appendChild(instructionsInput);
+
+    personalitySection.appendChild(instructionsRow);
+
 const accountSection =
     document.createElement("div");
 
@@ -2235,8 +3212,10 @@ const accountRowTitle =
 accountRowTitle.className =
     "personal-ai-settings-row-title";
 
-accountRowTitle.textContent =
-    "👤 Account";
+accountRowTitle.innerHTML = `
+    <svg class="settings-row-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4.5 21a7.5 7.5 0 0 1 15 0"/></svg>
+    <span>Account</span>
+`;
 
 const accountRowSubtitle =
     document.createElement("div");
@@ -2256,8 +3235,10 @@ const accountLogout =
 accountLogout.className =
     "personal-ai-settings-action";
 
-accountLogout.textContent =
-    "🚪 Logout";
+accountLogout.innerHTML = `
+    <svg class="settings-row-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5M21 12H9"/></svg>
+    <span>Logout</span>
+`;
 
 accountLogout.addEventListener(
     "click",
@@ -2271,12 +3252,7 @@ accountLogout.addEventListener(
             return;
         }
 
-        const logoutBtn =
-            document.getElementById("logoutBtn");
-
-        if (logoutBtn) {
-            logoutBtn.click();
-        }
+        doLogout();
     }
 );
 
@@ -2285,6 +3261,91 @@ accountRow.appendChild(accountLogout);
 
 accountSection.appendChild(accountTitle);
 accountSection.appendChild(accountRow);
+
+/* Change password: current + new, saved to the local .env
+   file. The live site on Render needs its PASSWORD env var
+   updated by hand too — the status line says so. */
+const passwordBox =
+    document.createElement("div");
+
+passwordBox.style.marginTop = "7px";
+
+const newPasswordInput =
+    document.createElement("input");
+
+newPasswordInput.type = "password";
+newPasswordInput.placeholder =
+    "নতুন password (কমপক্ষে ৪ অক্ষর)";
+newPasswordInput.className =
+    "personal-ai-settings-input";
+newPasswordInput.autocomplete = "new-password";
+
+const changePasswordBtn =
+    document.createElement("button");
+
+changePasswordBtn.className =
+    "personal-ai-settings-action";
+changePasswordBtn.style.marginTop = "7px";
+changePasswordBtn.textContent =
+    "Change Password";
+
+const passwordStatus =
+    document.createElement("div");
+
+passwordStatus.className =
+    "personal-ai-settings-row-subtitle";
+passwordStatus.style.marginTop = "7px";
+passwordStatus.textContent =
+    "Render-এর live সাইটের PASSWORD env var-টাও "
+    + "আলাদা করে বদলাতে হবে।";
+
+changePasswordBtn.addEventListener(
+    "click",
+    async () => {
+        const next = newPasswordInput.value;
+
+        if (!next) {
+            passwordStatus.textContent =
+                "নতুন password লেখো।";
+            return;
+        }
+
+        passwordStatus.textContent = "বদলানো হচ্ছে…";
+        changePasswordBtn.disabled = true;
+
+        try {
+            const formData = new FormData();
+
+            formData.append("new_password", next);
+
+            const result = await apiRequest(
+                "/change-password",
+                {
+                    method: "POST",
+                    body: formData,
+                }
+            );
+
+            passwordStatus.textContent =
+                (result && result.message) ||
+                "Password বদলে গেছে।";
+
+            newPasswordInput.value = "";
+        } catch (error) {
+            passwordStatus.textContent =
+                (error && error.message) ||
+                "Password বদলানো যায়নি।";
+        } finally {
+            changePasswordBtn.disabled = false;
+        }
+    }
+);
+
+passwordBox.appendChild(newPasswordInput);
+passwordBox.appendChild(changePasswordBtn);
+passwordBox.appendChild(passwordStatus);
+
+accountSection.appendChild(passwordBox);
 
 /* =========================================================
    ABOUT APP
@@ -2320,7 +3381,10 @@ const aboutRowTitle =
 
 aboutRowTitle.className =
     "personal-ai-settings-row-title";
-aboutRowTitle.textContent = "ℹ️ About App";
+aboutRowTitle.innerHTML = `
+    <svg class="settings-row-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5h.01"/></svg>
+    <span>About App</span>
+`;
 
 const aboutRowSubtitle =
     document.createElement("div");
@@ -2376,8 +3440,10 @@ aboutAction.addEventListener(
             document.createElement("div");
         aboutHeading.className =
             "personal-ai-about-heading";
-        aboutHeading.textContent =
-            "ℹ️ About MS GPT";
+        aboutHeading.innerHTML = `
+            <svg class="settings-row-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5h.01"/></svg>
+            <span>About MS GPT</span>
+        `;
 
         const aboutClose =
             document.createElement("button");
@@ -2428,12 +3494,12 @@ aboutAction.addEventListener(
         const aboutVersion =
             document.createElement("div");
         aboutVersion.innerHTML =
-            "<span>📦 App Version</span><strong>v1.0.0</strong>";
+            "<span><svg class='settings-row-icon' viewBox='0 0 24 24' aria-hidden='true'><path d='m12 3 9 5-9 5-9-5Z'/><path d='m3 8 9 5 9-5'/><path d='M12 13v8'/></svg> App Version</span><strong>v1.0.0</strong>";
 
         const aboutDeveloper =
             document.createElement("div");
         aboutDeveloper.innerHTML =
-            "<span>👨‍💻 Developer</span><strong>Mesbaul Islam</strong>";
+            "<span><svg class='settings-row-icon' viewBox='0 0 24 24' aria-hidden='true'><path d='m8 8-4 4 4 4M16 8l4 4-4 4'/></svg> Developer</span><strong>Mesbaul Islam</strong>";
 
         const aboutCopyright =
             document.createElement("div");
@@ -2465,7 +3531,9 @@ aboutSection.appendChild(aboutRow);
     panel.appendChild(head);
     panel.appendChild(appearanceSection);
     panel.appendChild(chatSection);
+    panel.appendChild(personalitySection);
     panel.appendChild(accountSection);
+    panel.appendChild(buildProvidersSection());
     panel.appendChild(aboutSection);
 
     settingsPanel.appendChild(panel);
@@ -2483,27 +3551,30 @@ aboutSection.appendChild(aboutRow);
         "hidden";
 
     closeBtn.focus();
+
+    if (scrollToTitle) {
+        panel
+            .querySelectorAll(
+                ".personal-ai-settings-section-title"
+            )
+            .forEach(sectionTitle => {
+                if (
+                    sectionTitle.textContent.trim() ===
+                    scrollToTitle
+                ) {
+                    sectionTitle.scrollIntoView({
+                        behavior: "smooth",
+                        block: "start"
+                    });
+                }
+            });
+    }
 }
 
 
-if (themeBtn) {
-
-    themeBtn.innerHTML = `
-        <svg class="bottom-action-icon" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M12 3.5l1.2 1.8 2.2.6 2-.9 1.6 1.6-.9 2 .6 2.2L20.5 12l-1.8 1.2-.6 2.2.9 2-1.6 1.6-2-.9-2.2.6L12 20.5l-1.2-1.8-2.2-.6-2 .9L5 17.4l.9-2-.6-2.2L3.5 12l1.8-1.2.6-2.2L5 6.6 6.6 5l2 .9 2.2-.6z"/>
-            <circle cx="12" cy="12" r="2.8"/>
-        </svg>
-        <span>Settings</span>
-    `;
-
-    themeBtn.title =
-        "Open Settings";
-
-    themeBtn.addEventListener(
-        "click",
-        openSettingsPanel
-    );
-}
+/* Phase 7: the sidebar Settings button is gone — Settings now
+   opens from the profile menu, which calls openSettingsPanel()
+   directly. The guarded `themeBtn` const above stays harmless. */
 
 
 document.addEventListener(
@@ -2551,125 +3622,103 @@ function showLogin() {
 /* =========================================================
    LOGOUT
    ========================================================= */
-const mainLogoutBtn =
-    document.getElementById("logoutBtn");
+/* Phase 7: the sidebar Logout button is gone — logout is a
+   plain function now. The profile menu and the Settings →
+   Account row both call doLogout(). */
+async function doLogout() {
 
-if (mainLogoutBtn) {
-    mainLogoutBtn.style.display = "none";
-}
+    try {
 
-const logoutBtn =
-    document.getElementById("logoutBtn");
-
-
-if (logoutBtn) {
-
-    logoutBtn.addEventListener(
-        "click",
-        async () => {
-
-            try {
-
-                await apiRequest(
-                    "/logout",
-                    {
-                        method: "POST"
-                    }
-                );
-
-            } catch (error) {
-
-                console.error(
-                    "Logout failed:",
-                    error
-                );
+        await apiRequest(
+            "/logout",
+            {
+                method: "POST"
             }
+        );
 
-            showLogin();
+    } catch (error) {
 
-            currentChatId = null;
+        console.error(
+            "Logout failed:",
+            error
+        );
+    }
 
-            conversationHistory = [];
-        updateContextIndicator();
+    showLogin();
 
-            localStorage.removeItem(
-                "personalAI_currentChat"
-            );
-        }
+    currentChatId = null;
+
+    conversationHistory = [];
+
+    localStorage.removeItem(
+        "personalAI_currentChat"
     );
 }
 /* =========================================================
    EXPORT CHAT
    ========================================================= */
 
-document.addEventListener(
-    "click",
-    event => {
+/* Phase 7: export is a plain function now — the sidebar
+   Export button is gone; the profile menu calls
+   exportCurrentChat() directly. Same TXT download as before. */
+function exportCurrentChat() {
 
-        const exportButton =
-            event.target.closest("#exportChatBtn");
+    if (!conversationHistory.length) {
+        alert("এই chat-এ কোনো message নেই।");
+        return;
+    }
 
-        if (!exportButton) {
-            return;
+    let text =
+        "Personal AI Chat Export\n";
+
+    text +=
+        "========================\n\n";
+
+    conversationHistory.forEach(
+        message => {
+
+            const role =
+                message.role === "user"
+                    ? "You"
+                    : "Personal AI";
+
+            text +=
+                role + ":\n";
+
+            text +=
+                (message.content || "") +
+                "\n\n";
         }
+    );
 
-        if (!conversationHistory.length) {
-            alert("এই chat-এ কোনো message নেই।");
-            return;
-        }
-
-        let text =
-            "Personal AI Chat Export\n";
-
-        text +=
-            "========================\n\n";
-
-        conversationHistory.forEach(
-            message => {
-
-                const role =
-                    message.role === "user"
-                        ? "You"
-                        : "Personal AI";
-
-                text +=
-                    role + ":\n";
-
-                text +=
-                    (message.content || "") +
-                    "\n\n";
+    const blob =
+        new Blob(
+            [text],
+            {
+                type:
+                    "text/plain;charset=utf-8"
             }
         );
 
-        const blob =
-            new Blob(
-                [text],
-                {
-                    type:
-                        "text/plain;charset=utf-8"
-                }
-            );
+    const url =
+        URL.createObjectURL(blob);
 
-        const url =
-            URL.createObjectURL(blob);
+    const link =
+        document.createElement("a");
 
-        const link =
-            document.createElement("a");
+    link.href = url;
 
-        link.href = url;
+    link.download =
+        "personal-ai-chat.txt";
 
-        link.download =
-            "personal-ai-chat.txt";
+    document.body.appendChild(link);
 
-        document.body.appendChild(link);
+    link.click();
 
-        link.click();
+    link.remove();
 
-        link.remove();
-
-        URL.revokeObjectURL(url);
-    }
-);
+    URL.revokeObjectURL(url);
+}
 
     if (app) {
         app.style.display = "none";
@@ -2679,12 +3728,17 @@ document.addEventListener(
 
 function cacheChats() {
     try {
-        /* Private chats must never enter localStorage. */
+        /* Private chats must never enter localStorage.
+           Pending (not-yet-created) chats neither — they
+           are empty by definition (Phase 4.2). */
         const cleanChats = chats
             .filter(
                 chat =>
                     !String(chat.id).startsWith(
                         "private-"
+                    ) &&
+                    !String(chat.id).startsWith(
+                        "pending-"
                     )
             )
             .map(chat => ({
@@ -2778,7 +3832,8 @@ function setCurrentChat(id) {
 
     if (
         currentChatId === null ||
-        String(currentChatId).startsWith("private-")
+        String(currentChatId).startsWith("private-") ||
+        String(currentChatId).startsWith("pending-")
     ) {
         localStorage.removeItem(
             "personalAI_currentChat"
@@ -2789,6 +3844,8 @@ function setCurrentChat(id) {
             currentChatId
         );
     }
+
+    applyChatModel();
 }
 
 
@@ -2854,17 +3911,48 @@ async function apiRequest(
         }
 
         if (!response.ok) {
-            const message =
-                data &&
-                (
-                    data.detail ||
-                    data.message
-                )
-                    ? (
-                        data.detail ||
-                        data.message
-                    )
-                    : `Server error: ${response.status}`;
+            /* FastAPI validation errors come as
+               data.detail = [{msg, loc, ...}]. Passing that
+               array straight to Error shows the user only
+               "[object Object]", so format it properly. */
+            let message = null;
+
+            if (data) {
+                if (
+                    typeof data.detail ===
+                        "string"
+                ) {
+                    message = data.detail;
+                } else if (
+                    Array.isArray(data.detail)
+                ) {
+                    message = data.detail
+                        .map(item =>
+                            typeof item ===
+                                "string"
+                                ? item
+                                : (
+                                    item.msg ||
+                                    JSON.stringify(
+                                        item
+                                    )
+                                )
+                        )
+                        .join("; ");
+                } else if (data.detail) {
+                    message =
+                        JSON.stringify(
+                            data.detail
+                        );
+                } else if (data.message) {
+                    message = data.message;
+                }
+            }
+
+            if (!message) {
+                message =
+                    `Server error: ${response.status}`;
+            }
 
             const error =
                 new Error(message);
@@ -3292,6 +4380,7 @@ function injectChatUIStyles() {
                 overflow: hidden;
                 touch-action: none;
             }
+        }
 
             .v21-chat-search {
                 padding: 11px 12px;
@@ -3323,6 +4412,47 @@ function injectChatUIStyles() {
         .message-text {
     font-size: var(--chat-font-size) !important;
 }
+
+        /* PHASE 3 — suggested follow-up chips */
+        .followup-chips {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin-top: 10px;
+        }
+
+        .followup-chip {
+            padding: 6px 11px;
+            border: 1px solid var(--border);
+            border-radius: 999px;
+            background: transparent;
+            color: var(--text);
+            font-size: 12.5px;
+            line-height: 1.4;
+            cursor: pointer;
+            text-align: left;
+        }
+
+        .followup-chip:hover {
+            background: var(--hover);
+            border-color: var(--accent);
+        }
+
+        .followup-dismiss {
+            padding: 6px 9px;
+            border: 1px solid transparent;
+            border-radius: 999px;
+            background: transparent;
+            color: var(--text);
+            font-size: 12px;
+            cursor: pointer;
+            opacity: 0.6;
+        }
+
+        .followup-dismiss:hover {
+            opacity: 1;
+            background: var(--hover);
+        }
             
         `;
 
@@ -3528,6 +4658,15 @@ async function loadCloudChats() {
                         Number(chat.pinned) || 0,
                     folder_id:
                         chat.folder_id ?? null,
+                    /* Phase 4.2: server message count lets
+                       the list hide empty chats. null when
+                       the server did not send it (old
+                       build) — never hide on unknown. */
+                    message_count:
+                        chat.message_count === undefined ||
+                        chat.message_count === null
+                            ? null
+                            : Number(chat.message_count),
                     messages: []
                 }))
                 : [];
@@ -3535,6 +4674,9 @@ async function loadCloudChats() {
         cacheChats();
 
         renderChatList();
+
+        /* Phase 3: show trashed chats in the sidebar. */
+        loadTrash();
 
         /*
          * V1 local history migration.
@@ -3570,7 +4712,6 @@ async function loadCloudChats() {
             conversationHistory =
                 [];
 
-            updateContextIndicator();
 
             renderMessages(null);
 
@@ -3637,12 +4778,10 @@ async function loadCloudChats() {
                         content: item.content
                     })
                 );
-                updateContextIndicator();
 
             renderMessages(
                 target
             );
-            updateContextIndicator();
 
         } else {
 
@@ -3768,6 +4907,26 @@ async function migrateLocalChats(
    CREATE CHAT
    ========================================================= */
 
+/* Phase 4.2: lazy creation. Opening a New Chat must NOT
+   create a server chat or a Recents row — earlier it did
+   (POST /chats at once), so every accidental New Chat
+   left an empty "New Chat" in history. Now this only
+   clears the view; the real chat is created by the send
+   flow (CREATE CHAT IF NEEDED) when the first message
+   is sent. */
+function startNewChat() {
+
+    setCurrentChat(null);
+
+    conversationHistory = [];
+
+
+    renderMessages(null);
+
+    renderChatList();
+}
+
+
 async function createChat(
     title = "New Chat"
 ) {
@@ -3804,7 +4963,6 @@ async function createChat(
 
     conversationHistory = [];
 
-    updateContextIndicator();
 
     renderMessages(
         privateChat
@@ -3891,7 +5049,6 @@ async function createChat(
         conversationHistory =
             [];
 
-        updateContextIndicator();
 
         cacheChats();
 
@@ -3972,6 +5129,42 @@ async function openChat(
                         })
                     )
                     : [];
+
+            /* Phase 6 — attach stored files to their messages
+               so the download links render. Best effort: a
+               failure here never blocks opening the chat. */
+            try {
+
+                const filesData =
+                    await apiRequest(
+                        `/chats/${encodeURIComponent(chat.id)}/files`
+                    );
+
+                const filesByMessage = {};
+
+                (filesData.files || []).forEach(
+                    file => {
+                        filesByMessage[file.message_id] =
+                            file;
+                    }
+                );
+
+                chat.messages.forEach(
+                    item => {
+                        if (filesByMessage[item.id]) {
+                            item.file =
+                                filesByMessage[item.id];
+                        }
+                    }
+                );
+
+            } catch (filesError) {
+
+                console.error(
+                    "Load chat files error:",
+                    filesError
+                );
+            }
         }
 
     } catch (error) {
@@ -3993,7 +5186,6 @@ async function openChat(
                 content: item.content
             })
         );
-        updateContextIndicator();
 
     renderMessages(
         chat
@@ -4030,6 +5222,12 @@ function sidebarIcon(name, className = "sidebar-menu-icon") {
         unpin: '<path d="M7 5l10 10"/><path d="M16 3l5 5-3 1-4 4-4 4-3 1 1-3 4-4 4-4z"/><path d="M4 20l3-3"/>',
         check: '<path d="m5 12 4 4L19 6"/>',
         back: '<path d="M15 6l-6 6 6 6"/>',
+        sparkle: '<path d="M12 3l1.9 5.6 5.6 1.9-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.9z"/>',
+        user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-3.5 4.5-5 8-5s6.5 1.5 8 5"/>',
+        settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-1.8 1.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6V20h-2.6v-.2a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1-1.8-1.8.1-.1A1.7 1.7 0 0 0 8 15a1.7 1.7 0 0 0-1.6-1H6v-2.6h.4A1.7 1.7 0 0 0 8 10a1.7 1.7 0 0 0-.3-1.9l-.1-.1 1.8-1.8.1.1a1.7 1.7 0 0 0 1.9.3 1.7 1.7 0 0 0 1-1.6V4h2.6v.2a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1 1.8 1.8-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1H22v2.6h-.4a1.7 1.7 0 0 0-1.6 1Z"/>',
+        help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.4 2.3c-.8.3-.9 1-.9 1.7"/><path d="M12 17h.01"/>',
+        download: '<path d="M12 3v12"/><path d="M8 11l4 4 4-4"/><path d="M5 20h14"/>',
+        logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5M21 12H9"/>',
     };
     // SVG elements must be created in the SVG namespace. Creating an
     // "svg" tag with document.createElement() gives it the HTML namespace,
@@ -4150,8 +5348,24 @@ function renderChatList(
         Array.isArray(sourceChats)
             ? sourceChats.filter(
                 chat =>
+                    /* Private chats and not-yet-created
+                       (pending) chats never show in the
+                       list — a pending chat only becomes
+                       real when the first message is sent
+                       (Phase 4.2 lazy creation). */
                     !String(chat.id).startsWith(
                         "private-"
+                    ) &&
+                    !String(chat.id).startsWith(
+                        "pending-"
+                    ) &&
+                    /* Hide empty chats: the server count
+                       says 0 AND no messages are loaded
+                       locally. A null count (old server)
+                       never hides. */
+                    !(
+                        chat.message_count === 0 &&
+                        (chat.messages || []).length === 0
                     )
             )
             : [];
@@ -4578,6 +5792,947 @@ function renderFolders() {
     });
 }
 
+/* =========================================================
+   PHASE 7 — IN-APP MODAL (replaces native prompt/confirm)
+   Premium dark-glass dialog for chat/folder rename +
+   delete. The browser's own "127.0.0.1:8000 says" prompt
+   is gone — everything now renders inside the app.
+   ========================================================= */
+
+let msModalEl = null;
+let msModalCleanup = null;
+
+function closeMsModal() {
+
+    if (msModalEl) {
+        msModalEl.remove();
+        msModalEl = null;
+    }
+
+    if (msModalCleanup) {
+        msModalCleanup();
+        msModalCleanup = null;
+    }
+}
+
+function msModalShell(title) {
+
+    closeMsModal();
+
+    const overlay =
+        document.createElement("div");
+
+    overlay.className =
+        "ms-modal-overlay";
+
+    const card =
+        document.createElement("div");
+
+    card.className =
+        "ms-modal";
+
+    card.setAttribute(
+        "role",
+        "dialog"
+    );
+
+    card.setAttribute(
+        "aria-modal",
+        "true"
+    );
+
+    const head =
+        document.createElement("div");
+
+    head.className =
+        "ms-modal-title";
+
+    head.textContent =
+        title;
+
+    card.appendChild(head);
+
+    overlay.appendChild(card);
+
+    document.body.appendChild(overlay);
+
+    msModalEl = overlay;
+
+    return { overlay, card };
+}
+
+function msModalButton(label, className, onClick) {
+
+    const btn =
+        document.createElement("button");
+
+    btn.type = "button";
+    btn.className =
+        "ms-modal-btn " + className;
+    btn.textContent = label;
+
+    btn.addEventListener(
+        "click",
+        onClick
+    );
+
+    return btn;
+}
+
+function msModalActions(card, buttons) {
+
+    const row =
+        document.createElement("div");
+
+    row.className =
+        "ms-modal-actions";
+
+    buttons.forEach(btn => {
+        row.appendChild(btn);
+    });
+
+    card.appendChild(row);
+
+    return row;
+}
+
+function msModalEsc(onEscape) {
+
+    const handler = event => {
+        if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            onEscape();
+        }
+    };
+
+    document.addEventListener(
+        "keydown",
+        handler,
+        true
+    );
+
+    msModalCleanup = () =>
+        document.removeEventListener(
+            "keydown",
+            handler,
+            true
+        );
+}
+
+function showRenameModal({
+    title,
+    label,
+    value,
+    confirmLabel = "Save"
+}) {
+
+    return new Promise(resolve => {
+
+        const { overlay, card } =
+            msModalShell(title);
+
+        const lab =
+            document.createElement("label");
+
+        lab.className =
+            "ms-modal-label";
+
+        lab.textContent =
+            label;
+
+        card.appendChild(lab);
+
+        const input =
+            document.createElement("input");
+
+        input.type = "text";
+        input.className =
+            "ms-modal-input";
+        input.value =
+            value || "";
+        input.maxLength = 120;
+        input.setAttribute(
+            "aria-label",
+            label
+        );
+
+        card.appendChild(input);
+
+        let settled = false;
+
+        const done = result => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            closeMsModal();
+            resolve(result);
+        };
+
+        const save = () => {
+            const text =
+                input.value.trim();
+            if (!text) {
+                input.classList.add(
+                    "ms-modal-input-error"
+                );
+                input.focus();
+                return;
+            }
+            done(text);
+        };
+
+        input.addEventListener(
+            "keydown",
+            event => {
+                if (event.key === "Enter") {
+                    event.preventDefault();
+                    save();
+                }
+            }
+        );
+
+        input.addEventListener(
+            "input",
+            () => {
+                input.classList.remove(
+                    "ms-modal-input-error"
+                );
+            }
+        );
+
+        msModalActions(card, [
+            msModalButton(
+                "Cancel",
+                "ms-modal-btn-ghost",
+                () => done(null)
+            ),
+            msModalButton(
+                confirmLabel,
+                "ms-modal-btn-primary",
+                save
+            )
+        ]);
+
+        overlay.addEventListener(
+            "click",
+            event => {
+                if (event.target === overlay) {
+                    done(null);
+                }
+            }
+        );
+
+        msModalEsc(() => done(null));
+
+        input.focus();
+        input.select();
+    });
+}
+
+function showDeleteModal({
+    title,
+    message,
+    confirmLabel = "Delete"
+}) {
+
+    return new Promise(resolve => {
+
+        const { overlay, card } =
+            msModalShell(title);
+
+        const msg =
+            document.createElement("p");
+
+        msg.className =
+            "ms-modal-message";
+
+        msg.textContent =
+            message;
+
+        card.appendChild(msg);
+
+        let settled = false;
+
+        const done = result => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            closeMsModal();
+            resolve(result);
+        };
+
+        const dangerBtn =
+            msModalButton(
+                confirmLabel,
+                "ms-modal-btn-danger",
+                () => done(true)
+            );
+
+        msModalActions(card, [
+            msModalButton(
+                "Cancel",
+                "ms-modal-btn-ghost",
+                () => done(false)
+            ),
+            dangerBtn
+        ]);
+
+        overlay.addEventListener(
+            "click",
+            event => {
+                if (event.target === overlay) {
+                    done(false);
+                }
+            }
+        );
+
+        msModalEsc(() => done(false));
+
+        dangerBtn.focus();
+    });
+}
+
+
+/* =========================================================
+   PHASE 7 — PROFILE CARD + MENU
+   ChatGPT-style: avatar + name at the sidebar bottom.
+   Click opens a menu (Personalization, Profile, Settings,
+   Help, Export Chat, Log out). No "Upgrade plan" — the
+   app is free. Avatar is stored in localStorage.
+   ========================================================= */
+
+const PROFILE_NAME_KEY =
+    "personalAI_profileName";
+
+const PROFILE_AVATAR_KEY =
+    "personalAI_profileAvatar";
+
+const PROFILE_DEFAULT_NAME =
+    "Mesbaul Islam";
+
+let profileMenuEl = null;
+
+function getProfileName() {
+
+    const stored =
+        (
+            localStorage.getItem(
+                PROFILE_NAME_KEY
+            ) || ""
+        ).trim();
+
+    return stored || PROFILE_DEFAULT_NAME;
+}
+
+function profileFirstName() {
+
+    const first =
+        getProfileName().split(/\s+/)[0];
+
+    return first || "Mesbaul";
+}
+
+function getProfileAvatar() {
+    return localStorage.getItem(
+        PROFILE_AVATAR_KEY
+    ) || "";
+}
+
+function renderProfileCard() {
+
+    const card =
+        document.getElementById("profileCard");
+
+    const avatar =
+        document.getElementById("profileAvatar");
+
+    const nameEl =
+        document.getElementById("profileCardName");
+
+    if (!card || !avatar || !nameEl) {
+        return;
+    }
+
+    const name = getProfileName();
+
+    nameEl.textContent = name;
+    card.title = name;
+
+    const photo = getProfileAvatar();
+
+    if (photo) {
+        avatar.textContent = "";
+        avatar.style.backgroundImage =
+            `url("${photo}")`;
+        avatar.classList.add("has-photo");
+    } else {
+        avatar.style.backgroundImage = "";
+        avatar.classList.remove("has-photo");
+        avatar.textContent =
+            (name.trim()[0] || "M").toUpperCase();
+    }
+
+    updateWelcomeGreeting();
+}
+
+function updateWelcomeGreeting() {
+
+    const first = profileFirstName();
+
+    document
+        .querySelectorAll(".welcome h1")
+        .forEach(heading => {
+            heading.textContent =
+                `How can I help you, ${first}?`;
+        });
+}
+
+function closeProfileMenu() {
+
+    if (profileMenuEl) {
+        profileMenuEl.remove();
+        profileMenuEl = null;
+    }
+
+    const card =
+        document.getElementById("profileCard");
+
+    if (card) {
+        card.setAttribute(
+            "aria-expanded",
+            "false"
+        );
+    }
+
+    document.removeEventListener(
+        "click",
+        profileMenuOutsideClick,
+        true
+    );
+
+    document.removeEventListener(
+        "keydown",
+        profileMenuKeyHandler,
+        true
+    );
+}
+
+function profileMenuOutsideClick(event) {
+
+    if (
+        profileMenuEl &&
+        !profileMenuEl.contains(event.target) &&
+        !event.target.closest("#profileCard")
+    ) {
+        closeProfileMenu();
+    }
+}
+
+function profileMenuKeyHandler(event) {
+
+    if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeProfileMenu();
+    }
+}
+
+function makeProfileMenuItem(icon, label, onClick, danger) {
+
+    const item =
+        document.createElement("button");
+
+    item.type = "button";
+
+    item.className =
+        "profile-menu-item" +
+        (danger ? " danger" : "");
+
+    item.appendChild(
+        sidebarIcon(icon, "profile-menu-icon")
+    );
+
+    const text =
+        document.createElement("span");
+
+    text.textContent = label;
+
+    item.appendChild(text);
+
+    item.addEventListener(
+        "click",
+        event => {
+            event.stopPropagation();
+            closeProfileMenu();
+            onClick();
+        }
+    );
+
+    return item;
+}
+
+function placeProfileMenu(menu, anchor) {
+
+    const rect =
+        anchor.getBoundingClientRect();
+
+    const gap = 8;
+    const width = 240;
+    const height =
+        menu.offsetHeight || 280;
+
+    if (
+        sidebarCollapsed &&
+        window.innerWidth > 700
+    ) {
+        /* Collapsed rail: menu pops out to the right
+           of the avatar, like ChatGPT's rail. */
+        menu.style.left =
+            `${rect.right + gap}px`;
+
+        menu.style.top =
+            `${Math.max(
+                8,
+                Math.min(
+                    rect.top,
+                    window.innerHeight - height - 8
+                )
+            )}px`;
+    } else {
+        /* Expanded sidebar: menu pops up above the
+           profile card. */
+        menu.style.left =
+            `${Math.max(
+                8,
+                Math.min(
+                    rect.left,
+                    window.innerWidth - width - 8
+                )
+            )}px`;
+
+        menu.style.top =
+            `${Math.max(
+                8,
+                rect.top - height - gap
+            )}px`;
+    }
+}
+
+function openProfileMenu() {
+
+    if (profileMenuEl) {
+        closeProfileMenu();
+        return;
+    }
+
+    const card =
+        document.getElementById("profileCard");
+
+    if (!card) {
+        return;
+    }
+
+    closeSidebarActionMenu();
+
+    const menu =
+        document.createElement("div");
+
+    menu.className =
+        "profile-menu";
+
+    menu.setAttribute(
+        "role",
+        "menu"
+    );
+
+    menu.appendChild(
+        makeProfileMenuItem(
+            "sparkle",
+            "Personalization",
+            () => openSettingsPanel("AI Personality")
+        )
+    );
+
+    menu.appendChild(
+        makeProfileMenuItem(
+            "user",
+            "Profile",
+            () => openProfileEditor()
+        )
+    );
+
+    menu.appendChild(
+        makeProfileMenuItem(
+            "settings",
+            "Settings",
+            () => openSettingsPanel()
+        )
+    );
+
+    menu.appendChild(
+        makeProfileMenuItem(
+            "help",
+            "Help",
+            () => openSettingsPanel("About")
+        )
+    );
+
+    menu.appendChild(
+        makeProfileMenuItem(
+            "download",
+            "Export Chat",
+            () => exportCurrentChat()
+        )
+    );
+
+    const divider =
+        document.createElement("div");
+
+    divider.className =
+        "profile-menu-divider";
+
+    menu.appendChild(divider);
+
+    menu.appendChild(
+        makeProfileMenuItem(
+            "logout",
+            "Log out",
+            () => doLogout(),
+            true
+        )
+    );
+
+    document.body.appendChild(menu);
+
+    profileMenuEl = menu;
+
+    card.setAttribute(
+        "aria-expanded",
+        "true"
+    );
+
+    placeProfileMenu(menu, card);
+
+    document.addEventListener(
+        "click",
+        profileMenuOutsideClick,
+        true
+    );
+
+    document.addEventListener(
+        "keydown",
+        profileMenuKeyHandler,
+        true
+    );
+}
+
+function openProfileEditor() {
+
+    const { overlay, card } =
+        msModalShell("Profile");
+
+    const previewRow =
+        document.createElement("div");
+
+    previewRow.className =
+        "ms-profile-preview-row";
+
+    const preview =
+        document.createElement("span");
+
+    preview.className =
+        "profile-avatar ms-profile-preview";
+
+    const photo = getProfileAvatar();
+
+    if (photo) {
+        preview.style.backgroundImage =
+            `url("${photo}")`;
+        preview.classList.add("has-photo");
+    } else {
+        preview.textContent =
+            (getProfileName().trim()[0] || "M")
+                .toUpperCase();
+    }
+
+    previewRow.appendChild(preview);
+
+    const changeBtn =
+        document.createElement("button");
+
+    changeBtn.type = "button";
+    changeBtn.className =
+        "ms-modal-btn ms-modal-btn-ghost";
+    changeBtn.textContent =
+        "Change picture";
+
+    changeBtn.addEventListener(
+        "click",
+        () => {
+            const input =
+                document.getElementById(
+                    "profileAvatarInput"
+                );
+            if (input) {
+                input.click();
+            }
+        }
+    );
+
+    previewRow.appendChild(changeBtn);
+
+    card.appendChild(previewRow);
+
+    const lab =
+        document.createElement("label");
+
+    lab.className =
+        "ms-modal-label";
+
+    lab.textContent =
+        "Name";
+
+    card.appendChild(lab);
+
+    const input =
+        document.createElement("input");
+
+    input.type = "text";
+    input.className =
+        "ms-modal-input";
+    input.value =
+        getProfileName();
+    input.maxLength = 60;
+    input.setAttribute(
+        "aria-label",
+        "Name"
+    );
+
+    card.appendChild(input);
+
+    let settled = false;
+
+    const done = saved => {
+        if (settled) {
+            return;
+        }
+        settled = true;
+        closeMsModal();
+        if (saved) {
+            renderProfileCard();
+        }
+    };
+
+    const save = () => {
+        const name =
+            input.value.trim();
+        localStorage.setItem(
+            PROFILE_NAME_KEY,
+            name || PROFILE_DEFAULT_NAME
+        );
+        done(true);
+    };
+
+    input.addEventListener(
+        "keydown",
+        event => {
+            if (event.key === "Enter") {
+                event.preventDefault();
+                save();
+            }
+        }
+    );
+
+    msModalActions(card, [
+        msModalButton(
+            "Cancel",
+            "ms-modal-btn-ghost",
+            () => done(false)
+        ),
+        msModalButton(
+            "Save",
+            "ms-modal-btn-primary",
+            save
+        )
+    ]);
+
+    overlay.addEventListener(
+        "click",
+        event => {
+            if (event.target === overlay) {
+                done(false);
+            }
+        }
+    );
+
+    msModalEsc(() => done(false));
+
+    input.focus();
+    input.select();
+}
+
+function handleAvatarFile(file) {
+
+    if (
+        !file ||
+        !file.type.startsWith("image/")
+    ) {
+        return;
+    }
+
+    const reader = new FileReader();
+
+    reader.onload = () => {
+
+        const img = new Image();
+
+        img.onload = () => {
+
+            /* Downscale to max 128px so the stored
+               data URL stays small (~200KB guard). */
+            const MAX = 128;
+            const scale = Math.min(
+                1,
+                MAX / Math.max(img.width, img.height)
+            );
+
+            const w = Math.max(
+                1,
+                Math.round(img.width * scale)
+            );
+
+            const h = Math.max(
+                1,
+                Math.round(img.height * scale)
+            );
+
+            const canvas =
+                document.createElement("canvas");
+
+            canvas.width = w;
+            canvas.height = h;
+
+            const ctx =
+                canvas.getContext("2d");
+
+            ctx.drawImage(img, 0, 0, w, h);
+
+            let dataUrl =
+                canvas.toDataURL("image/jpeg", 0.85);
+
+            if (dataUrl.length > 200 * 1024) {
+                dataUrl =
+                    canvas.toDataURL("image/jpeg", 0.6);
+            }
+
+            if (dataUrl.length > 200 * 1024) {
+                alert(
+                    "ছবিটা অনেক বড় — ছোট ছবি দাও।"
+                );
+                return;
+            }
+
+            try {
+                localStorage.setItem(
+                    PROFILE_AVATAR_KEY,
+                    dataUrl
+                );
+            } catch (error) {
+                console.error(
+                    "Avatar save failed:",
+                    error
+                );
+                alert(
+                    "ছবি save করা যায়নি — ছোট ছবি দাও।"
+                );
+                return;
+            }
+
+            renderProfileCard();
+
+            /* Keep the open Profile editor preview
+               in sync when the picture changes. */
+            document
+                .querySelectorAll(
+                    ".ms-profile-preview"
+                )
+                .forEach(el => {
+                    el.style.backgroundImage =
+                        `url("${dataUrl}")`;
+                    el.classList.add("has-photo");
+                    el.textContent = "";
+                });
+        };
+
+        img.onerror = () => {
+            alert("ছবিটা পড়া যায়নি।");
+        };
+
+        img.src = reader.result;
+    };
+
+    reader.readAsDataURL(file);
+}
+
+/* Phase 7: wire the profile card + avatar picker + the
+   collapsed-rail search button. */
+(function initPhase7Profile() {
+
+    const card =
+        document.getElementById("profileCard");
+
+    if (card) {
+        card.addEventListener(
+            "click",
+            event => {
+                event.stopPropagation();
+                openProfileMenu();
+            }
+        );
+    }
+
+    const avatarInput =
+        document.getElementById(
+            "profileAvatarInput"
+        );
+
+    if (avatarInput) {
+        avatarInput.addEventListener(
+            "change",
+            () => {
+                handleAvatarFile(
+                    avatarInput.files &&
+                    avatarInput.files[0]
+                );
+                avatarInput.value = "";
+            }
+        );
+    }
+
+    const railSearchBtn =
+        document.getElementById("railSearchBtn");
+
+    if (railSearchBtn) {
+        railSearchBtn.addEventListener(
+            "click",
+            () => {
+                const paletteBtn =
+                    document.getElementById(
+                        "paletteBtn"
+                    );
+                if (paletteBtn) {
+                    paletteBtn.click();
+                }
+            }
+        );
+    }
+
+    renderProfileCard();
+})();
+
 async function createFolder() {
 
     const name =
@@ -4616,10 +6771,12 @@ async function createFolder() {
 async function renameFolder(folder) {
 
     const name =
-        window.prompt(
-            "Folder name:",
-            folder.name || ""
-        );
+        await showRenameModal({
+            title: "Rename project",
+            label: "Folder name",
+            value: folder.name || "",
+            confirmLabel: "Save"
+        });
 
     if (name === null) {
         return;
@@ -4666,9 +6823,12 @@ async function renameFolder(folder) {
 async function deleteFolder(folder) {
 
     const confirmed =
-        window.confirm(
-            `"${folder.name}" folder delete করতে চাও?\n\nFolder-এর chat delete হবে না।`
-        );
+        await showDeleteModal({
+            title: "Delete project?",
+            message:
+                `"${folder.name}" folder delete করতে চাও?\n\nFolder-এর chat delete হবে না।`,
+            confirmLabel: "Delete"
+        });
 
     if (!confirmed) {
         return;
@@ -4814,10 +6974,12 @@ async function renameChat(
         "New Chat";
 
     const newTitle =
-        window.prompt(
-            "Chat name:",
-            currentTitle
-        );
+        await showRenameModal({
+            title: "Rename chat",
+            label: "Chat name",
+            value: currentTitle,
+            confirmLabel: "Save"
+        });
 
     if (
         newTitle === null
@@ -4942,9 +7104,12 @@ async function deleteChat(
 ) {
 
     const confirmed =
-        window.confirm(
-            `"${chat.title || "New Chat"}" delete করতে চাও?`
-        );
+        await showDeleteModal({
+            title: "Move to Trash?",
+            message:
+                `"${chat.title || "New Chat"}" Trash-এ পাঠাতে চাও?`,
+            confirmLabel: "Move to Trash"
+        });
 
     if (!confirmed) {
         return;
@@ -4958,6 +7123,9 @@ async function deleteChat(
                 method: "DELETE"
             }
         );
+
+        /* Phase 3: the chat is now in Trash. */
+        loadTrash();
 
         chats =
             chats.filter(
@@ -4993,7 +7161,6 @@ async function deleteChat(
                 renderMessages(
                     null
                 );
-                updateContextIndicator();
             }
         }
 
@@ -5005,6 +7172,234 @@ async function deleteChat(
 
         console.error(
             "Delete error:",
+            error
+        );
+
+        alert(
+            "Chat delete করা যায়নি।"
+        );
+    }
+}
+
+
+/* =========================================================
+   PHASE 3 — TRASH
+   ========================================================= */
+
+async function loadTrash() {
+
+    if (!trashList) {
+        return;
+    }
+
+    try {
+
+        const data =
+            await apiRequest(
+                "/trash"
+            );
+
+        trashedChats =
+            Array.isArray(data.chats)
+                ? data.chats.map(chat => ({
+                    id: chat.id,
+                    title:
+                        chat.title ||
+                        "New Chat",
+                    pinned:
+                        Number(chat.pinned) || 0,
+                    folder_id:
+                        chat.folder_id ?? null,
+                    deleted_at:
+                        chat.deleted_at || null,
+                    messages: []
+                }))
+                : [];
+
+        renderTrash();
+
+    } catch (error) {
+
+        console.error(
+            "Trash load failed:",
+            error
+        );
+    }
+}
+
+function renderTrash() {
+
+    if (!trashList || !trashSection) {
+        return;
+    }
+
+    trashList.innerHTML = "";
+
+    trashSection.hidden =
+        trashedChats.length === 0;
+
+    trashedChats.forEach(chat => {
+
+        const row =
+            document.createElement("div");
+        row.className = "v21-chat-row";
+
+        const button =
+            document.createElement("button");
+        button.type = "button";
+        button.className = "history-item";
+        button.title =
+            chat.title || "New Chat";
+
+        const titleWrap =
+            document.createElement("span");
+        titleWrap.className =
+            "history-title-wrap";
+        titleWrap.appendChild(
+            sidebarIcon(
+                "delete",
+                "history-chat-icon"
+            )
+        );
+
+        const titleText =
+            document.createElement("span");
+        titleText.className =
+            "history-title-text";
+        titleText.textContent =
+            chat.title || "New Chat";
+        titleWrap.appendChild(titleText);
+        button.appendChild(titleWrap);
+
+        button.addEventListener(
+            "click",
+            event => {
+                event.stopPropagation();
+                openTrashActionMenu(chat, button);
+            }
+        );
+
+        row.appendChild(button);
+        trashList.appendChild(row);
+    });
+}
+
+function openTrashActionMenu(chat, anchor) {
+
+    closeSidebarActionMenu();
+
+    const menu =
+        document.createElement("div");
+    menu.className = "sidebar-action-menu";
+    menu.setAttribute("role", "menu");
+
+    menu.appendChild(makeSidebarMenuItem(
+        "check",
+        "Restore",
+        () => restoreChat(chat)
+    ));
+
+    menu.appendChild(makeSidebarMenuItem(
+        "delete",
+        "Delete forever",
+        () => deleteChatForever(chat),
+        true
+    ));
+
+    document.body.appendChild(menu);
+    sidebarActionMenu = menu;
+    placeSidebarActionMenu(menu, anchor);
+}
+
+async function restoreChat(chat) {
+
+    try {
+
+        const data =
+            await apiRequest(
+                `/chats/${encodeURIComponent(chat.id)}/restore`,
+                {
+                    method: "POST"
+                }
+            );
+
+        const restored =
+            data.chat;
+
+        trashedChats =
+            trashedChats.filter(
+                item =>
+                    String(item.id) !==
+                    String(chat.id)
+            );
+
+        renderTrash();
+
+        chats.unshift({
+            id: restored.id,
+            title:
+                restored.title ||
+                "New Chat",
+            pinned:
+                Number(restored.pinned) || 0,
+            folder_id:
+                restored.folder_id ?? null,
+            messages: []
+        });
+
+        cacheChats();
+
+        renderChatList();
+
+    } catch (error) {
+
+        console.error(
+            "Restore error:",
+            error
+        );
+
+        alert(
+            "Chat restore করা যায়নি।"
+        );
+    }
+}
+
+async function deleteChatForever(chat) {
+
+    const confirmed =
+        await showDeleteModal({
+            title: "Delete forever?",
+            message:
+                `"${chat.title || "New Chat"}" চিরতরে delete করতে চাও?`,
+            confirmLabel: "Delete forever"
+        });
+
+    if (!confirmed) {
+        return;
+    }
+
+    try {
+
+        await apiRequest(
+            `/chats/${encodeURIComponent(chat.id)}/permanent`,
+            {
+                method: "DELETE"
+            }
+        );
+
+        trashedChats =
+            trashedChats.filter(
+                item =>
+                    String(item.id) !==
+                    String(chat.id)
+            );
+
+        renderTrash();
+
+    } catch (error) {
+
+        console.error(
+            "Delete forever error:",
             error
         );
 
@@ -5043,7 +7438,7 @@ function renderMessages(
                 </div>
 
                 <h1>
-                    How can I help you?
+                    How can I help you, ${escapeHtml(profileFirstName())}?
                 </h1>
 
                 <p>
@@ -5087,7 +7482,8 @@ function renderMessages(
     item.content,
     item.imageUrl || null,
     false,
-    item.created_at || null
+    item.created_at || null,
+    item.file || null
 );
         }
     );
@@ -5343,18 +7739,67 @@ regenerateBtn.innerHTML = `
             String(webSearchEnabled)
         );
 
-        const response =
-            await apiRequest(
-                "/chat",
+        formData.append(
+            "model",
+            currentModel
+        );
+
+        /* Phase 5: custom provider — see text chat. */
+        appendCustomProviderFields(formData);
+
+        formData.append(
+            "creativity",
+            String(currentCreativity)
+        );
+
+        formData.append(
+            "length",
+            currentAnswerLength
+        );
+
+        /* Phase 3: persona + custom instructions. */
+        appendAiPersonalization(formData);
+
+        let aiReply = "";
+
+        try {
+
+            aiReply = await streamChat(
+                formData,
                 {
-                    method: "POST",
-                    body: formData
+                    onDelta: full => {
+                        if (textElement) {
+                            textElement.classList.remove(
+                                "typing"
+                            );
+
+                            textElement.classList.add(
+                                "streaming"
+                            );
+
+                            textElement.innerHTML =
+                                renderMarkdown(full) +
+                                '<span class="stream-cursor"></span>';
+                        }
+                    },
                 }
             );
 
-        const aiReply =
-            response.reply ||
-            "No response received.";
+        } catch (streamError) {
+
+            if (
+                streamError &&
+                streamError.partial
+            ) {
+                aiReply = streamError.partial;
+            } else {
+                throw streamError;
+            }
+        }
+
+        if (!aiReply) {
+            aiReply = "No response received.";
+        }
 
         /* -----------------------------------------
            DELETE OLD AI MESSAGE FROM D1
@@ -5425,15 +7870,18 @@ regenerateBtn.innerHTML = `
                     content: item.content
                 })
             );
-            updateContextIndicator();
 
         if (textElement) {
             textElement.classList.remove(
                 "typing"
             );
 
-            textElement.textContent =
-                aiReply;
+            textElement.classList.remove(
+                "streaming"
+            );
+
+            textElement.innerHTML =
+                renderMarkdown(aiReply);
         }
 
 if (regenerateBtn) {
@@ -5472,9 +7920,15 @@ if (regenerateBtn) {
                 "typing"
             );
 
-            textElement.textContent =
-                error.message ||
-                "Regenerate failed.";
+            textElement.classList.remove(
+                "streaming"
+            );
+
+            textElement.innerHTML =
+                renderMarkdown(
+                    error.message ||
+                    "Regenerate failed."
+                );
         }
 
 if (regenerateBtn) {
@@ -5499,6 +7953,1522 @@ if (regenerateBtn) {
     }
 }
 /* =========================================================
+   PHASE 1 — MARKDOWN + MODELS + STREAMING
+   ========================================================= */
+
+function escapeHtml(value) {
+    return String(value)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+}
+
+function inlineMd(text) {
+    return text
+        .replace(
+            /`([^`\n]+)`/g,
+            '<code class="md-inline-code">$1</code>'
+        )
+        .replace(
+            /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
+            '<a class="md-link" href="$2" target="_blank" rel="noopener noreferrer">$1</a>'
+        )
+        .replace(
+            /\*\*([^*]+)\*\*/g,
+            "<strong>$1</strong>"
+        )
+        .replace(
+            /(^|[^*\w])\*([^*\n]+)\*/g,
+            "$1<em>$2</em>"
+        );
+}
+
+function renderMarkdown(raw) {
+    try {
+        let text = String(raw || "");
+
+        /* 1. Pull fenced code blocks out first, so nothing
+           inside them is treated as markdown. */
+        const codeBlocks = [];
+
+        text = text.replace(
+            /```(\w*)\n([\s\S]*?)(?:```|$)/g,
+            (match, lang, code) => {
+                const index = codeBlocks.length;
+                codeBlocks.push({
+                    lang: (lang || "").trim(),
+                    code: code.replace(/\n$/, ""),
+                });
+                return "@@MSCODE" + index + "@@";
+            }
+        );
+
+        /* 2. Escape everything else. */
+        text = escapeHtml(text);
+
+        /* 3. Block structure, line by line. */
+        const lines = text.split("\n");
+        let html = "";
+        let inList = null;
+        let inParagraph = false;
+        let tableRows = [];
+
+        const closeList = () => {
+            if (inList) {
+                html += inList === "ul" ? "</ul>" : "</ol>";
+                inList = null;
+            }
+        };
+
+        const closeParagraph = () => {
+            if (inParagraph) {
+                html += "</p>";
+                inParagraph = false;
+            }
+        };
+
+        const flushTable = () => {
+            if (!tableRows.length) {
+                return;
+            }
+
+            const header = tableRows[0];
+            const body = tableRows.slice(1);
+
+            html += '<div class="md-table-wrap"><table class="md-table"><thead><tr>';
+
+            header.forEach(cell => {
+                html += "<th>" + inlineMd(cell) + "</th>";
+            });
+
+            html += "</tr></thead><tbody>";
+
+            body.forEach(row => {
+                html += "<tr>";
+                row.forEach(cell => {
+                    html += "<td>" + inlineMd(cell) + "</td>";
+                });
+                html += "</tr>";
+            });
+
+            html += "</tbody></table></div>";
+            tableRows = [];
+        };
+
+        for (const line of lines) {
+            const trimmed = line.trim();
+
+            if (!trimmed) {
+                closeList();
+                flushTable();
+                closeParagraph();
+                continue;
+            }
+
+            const codeMatch = trimmed.match(
+                /^@@MSCODE(\d+)@@$/
+            );
+
+            if (codeMatch) {
+                closeList();
+                flushTable();
+                closeParagraph();
+                html += "@@MSCODE" + codeMatch[1] + "@@";
+                continue;
+            }
+
+            const heading = trimmed.match(
+                /^(#{1,3})\s+(.*)$/
+            );
+
+            if (heading) {
+                closeList();
+                flushTable();
+                closeParagraph();
+                const level = heading[1].length;
+                html +=
+                    '<h' + level + ' class="md-h' + level + '">' +
+                    inlineMd(heading[2]) +
+                    "</h" + level + ">";
+                continue;
+            }
+
+            if (
+                /^---+$/.test(trimmed) ||
+                /^\*\*\*+$/.test(trimmed)
+            ) {
+                closeList();
+                flushTable();
+                closeParagraph();
+                html += '<hr class="md-hr">';
+                continue;
+            }
+
+            if (
+                trimmed.startsWith("|") &&
+                trimmed.endsWith("|")
+            ) {
+                closeParagraph();
+                closeList();
+                const cells = trimmed
+                    .slice(1, -1)
+                    .split("|")
+                    .map(cell => cell.trim());
+
+                /* Separator row (---) is skipped. */
+                if (
+                    cells.length &&
+                    cells.every(cell =>
+                        /^:?-{2,}:?$/.test(cell)
+                    )
+                ) {
+                    continue;
+                }
+
+                tableRows.push(cells);
+                continue;
+            }
+
+            if (/^&gt;\s?/.test(trimmed)) {
+                closeList();
+                flushTable();
+                closeParagraph();
+                html +=
+                    '<blockquote class="md-quote">' +
+                    inlineMd(
+                        trimmed.replace(/^&gt;\s?/, "")
+                    ) +
+                    "</blockquote>";
+                continue;
+            }
+
+            const ulMatch = trimmed.match(
+                /^[-*]\s+(.*)$/
+            );
+            const olMatch = trimmed.match(
+                /^\d+\.\s+(.*)$/
+            );
+
+            if (ulMatch || olMatch) {
+                flushTable();
+                closeParagraph();
+                const type = ulMatch ? "ul" : "ol";
+                const content = (ulMatch || olMatch)[1];
+
+                if (inList !== type) {
+                    closeList();
+                    html +=
+                        "<" + type + ' class="md-list">';
+                    inList = type;
+                }
+
+                html += "<li>" + inlineMd(content) + "</li>";
+                continue;
+            }
+
+            flushTable();
+            closeList();
+
+            if (!inParagraph) {
+                html += '<p class="md-p">';
+                inParagraph = true;
+            } else {
+                html += "<br>";
+            }
+
+            html += inlineMd(trimmed);
+        }
+
+        closeList();
+        flushTable();
+        closeParagraph();
+
+        /* 4. Put the code blocks back. */
+        html = html.replace(
+            /@@MSCODE(\d+)@@/g,
+            (match, index) => {
+                const block = codeBlocks[Number(index)];
+
+                if (!block) {
+                    return "";
+                }
+
+                const label = block.lang || "code";
+
+                return (
+                    '<pre class="md-code-block">' +
+                    '<div class="md-code-head"><span>' +
+                    escapeHtml(label) +
+                    '</span><button type="button" class="md-code-copy">Copy</button>' +
+                    '<button type="button" class="md-code-panel">Panel</button></div>' +
+                    "<code>" +
+                    escapeHtml(block.code) +
+                    "</code></pre>"
+                );
+            }
+        );
+
+        return html;
+    } catch (error) {
+        console.error("Markdown render error:", error);
+        return escapeHtml(String(raw || "")).replace(
+            /\n/g,
+            "<br>"
+        );
+    }
+}
+
+async function streamChat(formData, options) {
+    const onDelta =
+        options && options.onDelta;
+    const signal =
+        options && options.signal;
+
+    const response = await fetch(
+        `${API_BASE}/chat/stream`,
+        {
+            method: "POST",
+            body: formData,
+            credentials: "include",
+            signal: signal || undefined,
+        }
+    );
+
+    if (!response.ok) {
+        let message = "Server error: " + response.status;
+
+        try {
+            const data = await response.json();
+            message =
+                data.detail || data.message || message;
+        } catch (error) {
+            /* Keep the generic message. */
+        }
+
+        throw new Error(message);
+    }
+
+    if (!response.body) {
+        throw new Error("Streaming not supported.");
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let full = "";
+
+    while (true) {
+        const result = await reader.read();
+
+        if (result.done) {
+            break;
+        }
+
+        buffer += decoder.decode(result.value, {
+            stream: true,
+        });
+
+        let index;
+
+        while ((index = buffer.indexOf("\n\n")) >= 0) {
+            const chunk = buffer.slice(0, index);
+            buffer = buffer.slice(index + 2);
+
+            const lines = chunk.split("\n");
+
+            for (const line of lines) {
+                if (line.indexOf("data:") !== 0) {
+                    continue;
+                }
+
+                const payload = line.slice(5).trim();
+
+                if (!payload) {
+                    continue;
+                }
+
+                let event;
+
+                try {
+                    event = JSON.parse(payload);
+                } catch (error) {
+                    continue;
+                }
+
+                if (event.error) {
+                    const error = new Error(event.error);
+                    error.partial = full;
+                    throw error;
+                }
+
+                if (event.delta) {
+                    full += event.delta;
+
+                    if (onDelta) {
+                        onDelta(full);
+                    }
+                }
+
+                if (event.done) {
+                    return full;
+                }
+            }
+        }
+    }
+
+    return full;
+}
+
+function getModelLabel(modelId) {
+    const found = availableModels.find(
+        model => model.id === modelId
+    );
+
+    return found ? found.label : modelId;
+}
+
+/* ---------- Custom providers (Phase 5.1) ----------
+   A provider the user adds in Settings → Providers: ANY
+   OpenAI-compatible endpoint (Groq, Together, DeepSeek,
+   xAI, OpenRouter, a Gemini-compatible endpoint, or any
+   other) + an API key (optional). Stored ONLY in this
+   browser (localStorage) — never sent to the server
+   except inside a chat request, never saved to D1,
+   never logged.
+   A provider entry: { id, name, baseUrl, apiKey }.
+   Since Phase 5.1 the model is NOT stored with the
+   provider — it is picked after selecting the provider
+   (fetched /models list or a typed model ID).
+   A custom model option value looks like
+   "custom::<providerId>::<modelId>". */
+
+const CUSTOM_PROVIDERS_KEY = "personalAI_customProviders";
+
+function loadCustomProviders() {
+    try {
+        const raw =
+            localStorage.getItem(CUSTOM_PROVIDERS_KEY);
+
+        if (!raw) {
+            return [];
+        }
+
+        const list = JSON.parse(raw);
+
+        if (!Array.isArray(list)) {
+            return [];
+        }
+
+        /* Phase 5.1: a provider is { id, name, baseUrl,
+           apiKey }. Older stored entries also have a
+           "models" array — it is ignored now (models
+           come from the fetched list / type-in). An
+           apiKey may be missing (old entries) or empty
+           (keyless endpoints). */
+        return list
+            .filter(provider =>
+                provider &&
+                typeof provider.id === "string" &&
+                typeof provider.name === "string" &&
+                typeof provider.baseUrl === "string"
+            )
+            .map(provider => ({
+                id: provider.id,
+                name: provider.name,
+                baseUrl: provider.baseUrl,
+                apiKey:
+                    typeof provider.apiKey === "string"
+                        ? provider.apiKey
+                        : "",
+            }));
+    } catch (error) {
+        return [];
+    }
+}
+
+function saveCustomProviders(list) {
+    localStorage.setItem(
+        CUSTOM_PROVIDERS_KEY,
+        JSON.stringify(list || [])
+    );
+}
+
+function findCustomProvider(providerId) {
+    return loadCustomProviders().find(
+        provider => provider.id === providerId
+    );
+}
+
+/* "custom::<providerId>::<modelId>" → { provider, model }
+   or null. Model IDs can contain ":" so split on "::". */
+function parseCustomModelValue(value) {
+    if (
+        typeof value !== "string" ||
+        !value.startsWith("custom::")
+    ) {
+        return null;
+    }
+
+    const rest = value.slice("custom::".length);
+    const split = rest.indexOf("::");
+
+    if (split < 0) {
+        return null;
+    }
+
+    const providerId = rest.slice(0, split);
+    const modelId = rest.slice(split + 2);
+
+    const provider = findCustomProvider(providerId);
+
+    /* Phase 5.1: any model ID is valid for an existing
+       provider — models are no longer stored with it. */
+    if (!provider || !modelId) {
+        return null;
+    }
+
+    return { provider, model: modelId };
+}
+
+function customModelValue(providerId, modelId) {
+    return "custom::" + providerId + "::" + modelId;
+}
+
+/* Remove a WHOLE custom provider (and all its models).
+   Individual models cannot be removed. Built-in providers
+   are never passed here. If the removed provider's model
+   was selected, fall back to a built-in model. */
+function removeCustomProvider(providerId) {
+    const providers = loadCustomProviders().filter(
+        provider => provider.id !== providerId
+    );
+
+    saveCustomProviders(providers);
+
+    if (
+        currentModel.startsWith(
+            "custom::" + providerId + "::"
+        )
+    ) {
+        /* Phase 5.1: no built-in fallback exists any
+           more — no model is selected until the user
+           picks another one. */
+        currentModel = "";
+
+        localStorage.setItem(
+            "personalAI_model",
+            currentModel
+        );
+
+        if (modelPicker) {
+            populateModelPicker();
+        }
+    }
+}
+
+/* Append the custom-provider fields to a chat request when
+   the selected model belongs to a custom provider. The key
+   travels with this one request only. */
+function appendCustomProviderFields(formData) {
+    const parsed = parseCustomModelValue(currentModel);
+
+    if (!parsed) {
+        return;
+    }
+
+    formData.append(
+        "provider_base_url",
+        parsed.provider.baseUrl
+    );
+
+    formData.append(
+        "provider_api_key",
+        parsed.provider.apiKey
+    );
+
+    formData.append(
+        "provider_model",
+        parsed.model
+    );
+}
+
+function populateModelPicker() {
+    if (!modelPicker) {
+        return;
+    }
+
+    modelPicker.innerHTML = "";
+
+    const providers = loadCustomProviders();
+
+    /* Phase 5.1: no built-in providers any more. With no
+       custom provider at all, the picker says so and
+       sending is blocked (see the chatForm submit guard). */
+    if (!providers.length) {
+        modelPicker.disabled = true;
+
+        const empty = document.createElement("option");
+        empty.value = "";
+        empty.textContent =
+            "কোনো provider নেই — Settings → Providers "
+            + "থেকে যোগ করো";
+        empty.disabled = true;
+        empty.selected = true;
+        modelPicker.appendChild(empty);
+        renderModelCheckStatus();
+        return;
+    }
+
+    modelPicker.disabled = false;
+
+    /* No model picked yet: a placeholder stays selected
+       until the user picks a provider + model. */
+    if (!parseCustomModelValue(currentModel)) {
+        const placeholder = document.createElement("option");
+        placeholder.value = "";
+        placeholder.textContent = "মডেল বাছো…";
+        placeholder.disabled = true;
+        placeholder.selected = true;
+        modelPicker.appendChild(placeholder);
+    }
+
+    providers.forEach(provider => {
+        const group = document.createElement("optgroup");
+        group.label = provider.name;
+
+        /* Models we already know for this provider: the
+           fetched /models list (this session) and the
+           currently selected model (survives reload). */
+        knownModelsForProvider(provider.id).forEach(
+            modelId => {
+                const option =
+                    document.createElement("option");
+
+                option.value = customModelValue(
+                    provider.id,
+                    modelId
+                );
+
+                option.textContent = modelId;
+
+                group.appendChild(option);
+            }
+        );
+
+        /* "Pick a model" — opens the chooser (fetched
+           list + type-in) for this provider. */
+        const pick = document.createElement("option");
+        pick.value = "__pick__::" + provider.id;
+        pick.textContent = "মডেল বাছো / আইডি লিখো…";
+        group.appendChild(pick);
+
+        modelPicker.appendChild(group);
+    });
+
+    if (parseCustomModelValue(currentModel)) {
+        modelPicker.value = currentModel;
+    } else {
+        modelPicker.value = "";
+    }
+
+    renderModelCheckStatus();
+}
+
+function knownModelsForProvider(providerId) {
+    const ids = [];
+
+    const add = modelId => {
+        if (
+            typeof modelId === "string" &&
+            modelId.trim() &&
+            ids.indexOf(modelId) < 0
+        ) {
+            ids.push(modelId);
+        }
+    };
+
+    (providerModelsCache[providerId] || []).forEach(add);
+
+    const parsed = parseCustomModelValue(currentModel);
+
+    if (parsed && parsed.provider.id === providerId) {
+        add(parsed.model);
+    }
+
+    return ids;
+}
+
+/* Models a provider exposes, fetched live from the
+   browser (GET {base}/models). Cached for this session.
+   Returns the ids, or null when the list cannot be
+   fetched (CORS, no /models route, offline) — the
+   model-ID type-in still works then. */
+const providerModelsCache = {};
+
+function providerModelIdsFromResponse(data) {
+    const raw =
+        data &&
+        (Array.isArray(data.data)
+            ? data.data
+            : Array.isArray(data)
+                ? data
+                : []);
+
+    return raw
+        .map(item =>
+            item && typeof item.id === "string"
+                ? item.id
+                : (
+                    typeof item === "string"
+                        ? item
+                        : ""
+                )
+        )
+        .map(id => id.trim())
+        .filter(Boolean);
+}
+
+async function fetchProviderModels(provider) {
+    const cached = providerModelsCache[provider.id];
+
+    if (cached) {
+        return cached;
+    }
+
+    const base =
+        (provider.baseUrl || "").replace(/\/+$/, "");
+
+    const headers = {};
+
+    if ((provider.apiKey || "").trim()) {
+        headers["Authorization"] =
+            "Bearer " + provider.apiKey;
+    }
+
+    try {
+        const controller = new AbortController();
+        const timer = setTimeout(
+            () => controller.abort(),
+            15000
+        );
+
+        let response;
+
+        try {
+            response = await fetch(base + "/models", {
+                method: "GET",
+                headers,
+                signal: controller.signal,
+            });
+        } finally {
+            clearTimeout(timer);
+        }
+
+        if (!response.ok) {
+            return null;
+        }
+
+        const ids = providerModelIdsFromResponse(
+            await response.json()
+        );
+
+        if (!ids.length) {
+            return null;
+        }
+
+        providerModelsCache[provider.id] = ids;
+        return ids;
+    } catch (error) {
+        return null;
+    }
+}
+
+/* ---------- Model chooser (Phase 5.1) ----------
+   A small panel under the composer: pick a model for a
+   custom provider from its fetched /models list, or type
+   any model ID. Built once, shown on demand. */
+
+let modelChooserEl = null;
+let modelChooserProviderId = null;
+
+function buildModelChooser() {
+    if (modelChooserEl || !chatForm) {
+        return;
+    }
+
+    const panel = document.createElement("div");
+    panel.className = "model-chooser";
+    panel.id = "modelChooser";
+    panel.hidden = true;
+
+    const head = document.createElement("div");
+    head.className = "model-chooser-head";
+
+    const title = document.createElement("div");
+    title.className = "model-chooser-title";
+    title.id = "modelChooserTitle";
+    title.textContent = "মডেল বাছো";
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "model-chooser-close";
+    closeBtn.textContent = "✕";
+    closeBtn.title = "Close";
+    closeBtn.addEventListener("click", closeModelChooser);
+
+    head.appendChild(title);
+    head.appendChild(closeBtn);
+    panel.appendChild(head);
+
+    const listLabel = document.createElement("label");
+    listLabel.className = "model-chooser-label";
+    listLabel.textContent = "মডেলের লিস্ট";
+    panel.appendChild(listLabel);
+
+    /* Phase 5.2: search the fetched model list live —
+       "muse" shows only Muse models, ":free" only free
+       ones. Filters the options below as you type. */
+    const searchInput = document.createElement("input");
+    searchInput.type = "text";
+    searchInput.className = "model-chooser-input";
+    searchInput.id = "modelChooserSearch";
+    searchInput.placeholder =
+        "মডেল খুঁজো… (যেমন: muse)";
+    searchInput.setAttribute(
+        "aria-label",
+        "Search models"
+    );
+    searchInput.addEventListener("input", () => {
+        renderChooserListOptions();
+    });
+    panel.appendChild(searchInput);
+
+    const listRow = document.createElement("div");
+    listRow.className = "model-chooser-row";
+
+    const listSelect = document.createElement("select");
+    listSelect.className = "model-chooser-select";
+    listSelect.id = "modelChooserList";
+
+    const retryBtn = document.createElement("button");
+    retryBtn.type = "button";
+    retryBtn.className = "personal-ai-settings-action";
+    retryBtn.textContent = "আবার লোড করো";
+    retryBtn.addEventListener("click", () => {
+        if (!modelChooserProviderId) {
+            return;
+        }
+
+        const provider = findCustomProvider(
+            modelChooserProviderId
+        );
+
+        if (provider) {
+            loadModelChooserList(provider, true);
+        }
+    });
+
+    listRow.appendChild(listSelect);
+    listRow.appendChild(retryBtn);
+    panel.appendChild(listRow);
+
+    const note = document.createElement("div");
+    note.className = "model-chooser-note";
+    note.id = "modelChooserNote";
+    panel.appendChild(note);
+
+    const typeLabel = document.createElement("label");
+    typeLabel.className = "model-chooser-label";
+    typeLabel.textContent = "অথবা মডেল আইডি লিখো";
+    panel.appendChild(typeLabel);
+
+    const typeRow = document.createElement("div");
+    typeRow.className = "model-chooser-row";
+
+    const typeInput = document.createElement("input");
+    typeInput.type = "text";
+    typeInput.className = "model-chooser-input";
+    typeInput.id = "modelChooserInput";
+    typeInput.placeholder =
+        "যেমন: llama-3.3-70b-versatile";
+    typeInput.setAttribute("aria-label", "Model ID");
+
+    const useBtn = document.createElement("button");
+    useBtn.type = "button";
+    useBtn.className = "personal-ai-settings-action";
+    useBtn.textContent = "ব্যবহার করো";
+    useBtn.addEventListener("click", () => {
+        const provider = findCustomProvider(
+            modelChooserProviderId
+        );
+
+        if (!provider) {
+            return;
+        }
+
+        const modelId = typeInput.value.trim();
+
+        if (!modelId) {
+            note.textContent = "একটা মডেল আইডি লিখো।";
+            return;
+        }
+
+        chooseCustomModel(provider, modelId);
+    });
+
+    typeRow.appendChild(typeInput);
+    typeRow.appendChild(useBtn);
+    panel.appendChild(typeRow);
+
+    /* Phase 5.2: live-check result for the selected
+       model — shown beside the selection, with a retry
+       when the check fails. Hidden until a model has
+       been checked. */
+    const statusEl = document.createElement("div");
+    statusEl.className = "model-chooser-status";
+    statusEl.id = "modelChooserStatus";
+    statusEl.hidden = true;
+
+    const statusText = document.createElement("span");
+    statusText.className = "model-chooser-status-text";
+    statusText.id = "modelChooserStatusText";
+    statusEl.appendChild(statusText);
+
+    const statusRetry = document.createElement("button");
+    statusRetry.type = "button";
+    statusRetry.className = "model-chooser-retry";
+    statusRetry.id = "modelChooserStatusRetry";
+    statusRetry.textContent = "আবার চেক করো";
+    statusRetry.hidden = true;
+    statusRetry.addEventListener("click", () => {
+        const parsed =
+            parseCustomModelValue(currentModel);
+
+        if (parsed) {
+            runModelCheck(parsed.provider, parsed.model);
+        }
+    });
+    statusEl.appendChild(statusRetry);
+
+    panel.appendChild(statusEl);
+
+    listSelect.addEventListener("change", () => {
+        const provider = findCustomProvider(
+            modelChooserProviderId
+        );
+
+        if (!provider || !listSelect.value) {
+            return;
+        }
+
+        chooseCustomModel(provider, listSelect.value);
+    });
+
+    chatForm.parentNode.insertBefore(
+        panel,
+        chatForm.nextSibling
+    );
+
+    modelChooserEl = panel;
+}
+
+function chooseCustomModel(provider, modelId) {
+    setModel(customModelValue(provider.id, modelId));
+    populateModelPicker();
+
+    /* Phase 5.2: keep the chooser open so the
+       live-check result is visible beside the
+       selection — the user closes it with ✕. */
+    runModelCheck(provider, modelId);
+}
+
+/* Phase 5.2: the full fetched list for the provider
+   whose chooser is open. The search box filters this
+   in place — never the provider, never the server. */
+let modelChooserListIds = [];
+
+function renderChooserListOptions() {
+    const listEl =
+        document.getElementById("modelChooserList");
+    const noteEl =
+        document.getElementById("modelChooserNote");
+    const searchEl =
+        document.getElementById("modelChooserSearch");
+
+    if (!listEl || !noteEl) {
+        return;
+    }
+
+    const query = searchEl
+        ? searchEl.value.trim().toLowerCase()
+        : "";
+
+    /* Case-insensitive substring match on the model ID
+       ("muse" → all Muse models, ":free" → free ones). */
+    const filtered = query
+        ? modelChooserListIds.filter(modelId =>
+            modelId.toLowerCase().indexOf(query) >= 0
+        )
+        : modelChooserListIds.slice();
+
+    listEl.innerHTML = "";
+    listEl.disabled = false;
+
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "একটা মডেল বাছো…";
+    placeholder.selected = true;
+    listEl.appendChild(placeholder);
+
+    filtered.forEach(modelId => {
+        const option = document.createElement("option");
+        option.value = modelId;
+        option.textContent = modelId;
+        listEl.appendChild(option);
+    });
+
+    if (!filtered.length) {
+        const none = document.createElement("option");
+        none.value = "";
+        none.textContent = "কোনো মডেল মেলেনি";
+        none.disabled = true;
+        listEl.appendChild(none);
+
+        noteEl.textContent =
+            "কোনো মডেল মেলেনি — অন্য কিছু লিখে দেখো।";
+        return;
+    }
+
+    noteEl.textContent =
+        filtered.length + "টা মডেল পাওয়া গেছে।";
+}
+
+/* ---------- Model live check (Phase 5.2) ----------
+   Probes the selected model once with a 1-token request
+   to /check-model. The result is a status display only —
+   it never blocks sending a message. A probe for an
+   older selection is ignored when a newer one exists. */
+
+let modelCheckSeq = 0;
+let modelCheckState = null;
+
+function renderModelCheckStatus() {
+    const parsed = parseCustomModelValue(currentModel);
+    const state = modelCheckState;
+
+    /* Picker pill: only when the last check is for the
+       currently selected model. */
+    if (modelCheckDot) {
+        if (
+            !parsed ||
+            !state ||
+            state.value !== currentModel
+        ) {
+            modelCheckDot.hidden = true;
+        } else {
+            modelCheckDot.hidden = false;
+            modelCheckDot.className =
+                "model-check-dot " + state.status;
+            modelCheckDot.textContent =
+                state.status === "ok"
+                    ? "চালু আছে"
+                    : state.status === "checking"
+                        ? "চেক হচ্ছে…"
+                        : "চলছে না";
+            modelCheckDot.title = state.message;
+        }
+    }
+
+    /* Chooser status: only while the chooser is open for
+       the same provider as the checked model. */
+    const statusEl =
+        document.getElementById("modelChooserStatus");
+    const statusTextEl =
+        document.getElementById("modelChooserStatusText");
+    const statusRetryEl =
+        document.getElementById(
+            "modelChooserStatusRetry"
+        );
+
+    if (!statusEl || !statusTextEl || !statusRetryEl) {
+        return;
+    }
+
+    if (
+        !parsed ||
+        !state ||
+        state.value !== currentModel ||
+        modelChooserProviderId !== parsed.provider.id ||
+        !modelChooserEl ||
+        modelChooserEl.hidden
+    ) {
+        statusEl.hidden = true;
+        return;
+    }
+
+    statusEl.hidden = false;
+    statusEl.className =
+        "model-chooser-status " + state.status;
+
+    statusTextEl.textContent =
+        parsed.model + " — " + state.message;
+
+    statusRetryEl.hidden = state.status !== "error";
+}
+
+async function runModelCheck(provider, modelId) {
+    const value = customModelValue(provider.id, modelId);
+    const seq = ++modelCheckSeq;
+
+    modelCheckState = {
+        value,
+        status: "checking",
+        message: "চেক হচ্ছে…",
+    };
+    renderModelCheckStatus();
+
+    let data = null;
+
+    try {
+        data = await apiRequest("/check-model", {
+            method: "POST",
+            body: makeFormData({
+                provider_base_url: provider.baseUrl,
+                provider_api_key: provider.apiKey,
+                provider_model: modelId,
+            }),
+        });
+    } catch (error) {
+        /* Server unreachable — the check failed, not
+           necessarily the model. The chat itself will
+           say so too when he sends a message. */
+        data = null;
+    }
+
+    /* A newer selection superseded this probe. */
+    if (seq !== modelCheckSeq) {
+        return;
+    }
+
+    if (data && data.ok) {
+        modelCheckState = {
+            value,
+            status: "ok",
+            message: "চালু আছে",
+        };
+    } else {
+        modelCheckState = {
+            value,
+            status: "error",
+            message:
+                (data && data.error) ||
+                "সাড়া দিচ্ছে না — একটু পরে আবার চেষ্টা "
+                + "করো।",
+        };
+    }
+
+    renderModelCheckStatus();
+}
+
+async function loadModelChooserList(provider, force) {
+    const listEl =
+        document.getElementById("modelChooserList");
+    const noteEl =
+        document.getElementById("modelChooserNote");
+
+    if (!listEl || !noteEl) {
+        return;
+    }
+
+    if (force) {
+        delete providerModelsCache[provider.id];
+    }
+
+    /* Phase 5.2: a fresh list clears the old one and
+       the search box, so a stale filter can never show
+       another provider's models. */
+    modelChooserListIds = [];
+
+    const searchEl =
+        document.getElementById("modelChooserSearch");
+
+    if (searchEl) {
+        searchEl.value = "";
+    }
+
+    listEl.innerHTML = "";
+    listEl.disabled = true;
+
+    const loading = document.createElement("option");
+    loading.value = "";
+    loading.textContent = "লোড হচ্ছে…";
+    listEl.appendChild(loading);
+
+    noteEl.textContent = "";
+
+    const ids = await fetchProviderModels(provider);
+
+    listEl.innerHTML = "";
+    listEl.disabled = false;
+
+    if (!ids || !ids.length) {
+        const none = document.createElement("option");
+        none.value = "";
+        none.textContent = "লিস্ট আনা যায়নি";
+        listEl.appendChild(none);
+        listEl.disabled = true;
+
+        noteEl.textContent =
+            "এই provider থেকে মডেলের লিস্ট আনা যায়নি "
+            + "(কিছু provider ব্রাউজার থেকে সরাসরি লিস্ট "
+            + "দেয় না)। নিচে মডেল আইডি লিখে ব্যবহার করো।";
+        return;
+    }
+
+    /* Phase 5.2: keep the full list for the search box;
+       the options (and the count) render from it. */
+    modelChooserListIds = ids.slice();
+    renderChooserListOptions();
+}
+
+function openModelChooser(providerId) {
+    const provider = findCustomProvider(providerId);
+
+    if (!provider) {
+        return;
+    }
+
+    buildModelChooser();
+
+    modelChooserProviderId = providerId;
+
+    const titleEl =
+        document.getElementById("modelChooserTitle");
+
+    if (titleEl) {
+        titleEl.textContent =
+            provider.name + " — মডেল বাছো";
+    }
+
+    const inputEl =
+        document.getElementById("modelChooserInput");
+
+    if (inputEl) {
+        inputEl.value = "";
+    }
+
+    modelChooserEl.hidden = false;
+
+    loadModelChooserList(provider, false);
+
+    /* Phase 5.2: if this provider's model was already
+       checked, show its status again. */
+    renderModelCheckStatus();
+}
+
+function closeModelChooser() {
+    if (modelChooserEl) {
+        modelChooserEl.hidden = true;
+    }
+
+    modelChooserProviderId = null;
+}
+
+/* Phase 5.1: is a chat possible right now? Returns null
+   when a custom model is selected, otherwise what to
+   tell the user + where to send them. */
+function requireModelSelected() {
+    const providers = loadCustomProviders();
+
+    if (!providers.length) {
+        return {
+            message:
+                "কোনো provider যোগ করা হয়নি — আগে "
+                + "Settings → Providers থেকে একটা provider "
+                + "যোগ করো।",
+            openSettings: true,
+        };
+    }
+
+    if (!parseCustomModelValue(currentModel)) {
+        return {
+            message:
+                "কোনো মডেল সিলেক্ট করা হয়নি — মডেল "
+                + "পিকার থেকে provider বেছে মডেল আইডি "
+                + "লিখো বা লিস্ট থেকে বাছো।",
+            openChooserFor: providers[0].id,
+        };
+    }
+
+    return null;
+}
+
+async function loadModels() {
+    try {
+        const data = await apiRequest("/models");
+
+        /* Phase 5.1: /models returns no built-in models
+           any more (empty list). availableModels stays
+           empty; only a saved custom model survives. */
+        if (data && Array.isArray(data.models)) {
+            availableModels = data.models;
+        }
+
+        if (!parseCustomModelValue(currentModel)) {
+            currentModel = "";
+
+            localStorage.setItem(
+                "personalAI_model",
+                currentModel
+            );
+        }
+    } catch (error) {
+        console.error("Load models error:", error);
+    }
+
+    populateModelPicker();
+}
+
+function setModel(modelId) {
+    /* Phase 5.1: there are no built-in models any more —
+       only a valid custom-provider value can be set. */
+    if (
+        typeof modelId !== "string" ||
+        !parseCustomModelValue(modelId)
+    ) {
+        return;
+    }
+
+    currentModel = modelId;
+
+    localStorage.setItem(
+        "personalAI_model",
+        currentModel
+    );
+
+    const chat = getCurrentChat();
+
+    if (chat && chat.id) {
+        chatModels[String(chat.id)] = currentModel;
+
+        localStorage.setItem(
+            "personalAI_chatModels",
+            JSON.stringify(chatModels)
+        );
+    }
+}
+
+function applyChatModel() {
+    const chat = getCurrentChat();
+
+    if (
+        chat &&
+        chat.id &&
+        chatModels[String(chat.id)]
+    ) {
+        const saved = chatModels[String(chat.id)];
+
+        /* Phase 5.1: only a valid custom-provider model
+           can be restored for a chat. */
+        if (parseCustomModelValue(saved)) {
+            currentModel = saved;
+        }
+    }
+
+    if (modelPicker) {
+        modelPicker.value = currentModel;
+    }
+}
+
+function showStopButton() {
+    if (stopBtn) {
+        stopBtn.style.display = "inline-flex";
+    }
+}
+
+function hideStopButton() {
+    if (stopBtn) {
+        stopBtn.style.display = "none";
+    }
+}
+
+/* Tab title: "Working..." while a reply generates, "MS GPT"
+   as soon as it finishes (done / stopped / error). The app
+   never managed the title before, so a stuck title could
+   never clear itself — now every path resets it. */
+function setWorkingTitle() {
+    document.title = "Working... — MS GPT";
+}
+
+function resetTitle() {
+    document.title = "MS GPT";
+}
+
+document.title = "MS GPT";
+
+if (modelPicker) {
+    modelPicker.addEventListener(
+        "change",
+        () => {
+            const value = modelPicker.value;
+
+            /* "Pick a model" for a provider: open the
+               chooser (fetched list + type-in) instead of
+               setting a model. */
+            if (value.startsWith("__pick__::")) {
+                openModelChooser(
+                    value.slice("__pick__::".length)
+                );
+
+                /* Back to the current selection. */
+                if (parseCustomModelValue(currentModel)) {
+                    modelPicker.value = currentModel;
+                } else {
+                    modelPicker.value = "";
+                }
+
+                return;
+            }
+
+            setModel(value);
+
+            /* Phase 5.2: selecting a model from the
+               picker probes it live (status by the
+               picker) — never blocks sending. */
+            const parsed = parseCustomModelValue(value);
+
+            if (parsed) {
+                runModelCheck(parsed.provider, parsed.model);
+            }
+        }
+    );
+}
+
+if (modelCheckDot) {
+    /* Phase 5.2: tapping the status pill reopens the
+       model chooser for the current model's provider. */
+    modelCheckDot.addEventListener(
+        "click",
+        () => {
+            const parsed =
+                parseCustomModelValue(currentModel);
+
+            if (parsed) {
+                openModelChooser(parsed.provider.id);
+            }
+        }
+    );
+}
+
+if (stopBtn) {
+    stopBtn.addEventListener(
+        "click",
+        () => {
+            if (streamController) {
+                streamController.abort();
+            }
+        }
+    );
+}
+
+/* Copy button inside rendered code blocks. */
+(function () {
+    const messagesEl =
+        document.getElementById("messages");
+
+    if (!messagesEl) {
+        return;
+    }
+
+    messagesEl.addEventListener(
+        "click",
+        async event => {
+            /* PHASE 4 — open a code block in the
+               artifact panel. */
+            const panelBtn =
+                event.target &&
+                event.target.closest
+                    ? event.target.closest(
+                        ".md-code-panel"
+                    )
+                    : null;
+
+            if (panelBtn) {
+                const pre =
+                    panelBtn.closest(".md-code-block");
+
+                const code =
+                    pre
+                        ? pre.querySelector("code")
+                        : null;
+
+                const langEl =
+                    pre
+                        ? pre.querySelector(
+                            ".md-code-head span"
+                        )
+                        : null;
+
+                if (code) {
+                    p4OpenArtifact(
+                        langEl
+                            ? langEl.textContent
+                            : "code",
+                        code.textContent || ""
+                    );
+                }
+
+                return;
+            }
+
+            const btn =
+                event.target &&
+                event.target.closest
+                    ? event.target.closest(
+                        ".md-code-copy"
+                    )
+                    : null;
+
+            if (!btn) {
+                return;
+            }
+
+            const pre =
+                btn.closest(".md-code-block");
+
+            const code =
+                pre
+                    ? pre.querySelector("code")
+                    : null;
+
+            if (!code) {
+                return;
+            }
+
+            try {
+                await navigator.clipboard.writeText(
+                    code.textContent || ""
+                );
+
+                btn.textContent = "Copied";
+
+                setTimeout(
+                    () => {
+                        btn.textContent = "Copy";
+                    },
+                    1500
+                );
+            } catch (error) {
+                btn.textContent = "Failed";
+            }
+        }
+    );
+})();
+
+loadModels();
+
+/* =========================================================
    ADD MESSAGE
    ========================================================= */
 
@@ -5507,7 +9477,8 @@ function addMessage(
     text,
     imageUrl = null,
     shouldScroll = true,
-    createdAt = null
+    createdAt = null,
+    file = null
 ) {
 
     if (!createdAt) {
@@ -5604,6 +9575,22 @@ function addMessage(
         <span>Regenerate</span>
     </button>
 
+    <button
+        class="branch-message-btn message-action-btn"
+        type="button"
+        title="Branch from here"
+        aria-label="Branch from here"
+    >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="6" cy="6" r="2.4"></circle>
+            <circle cx="6" cy="18" r="2.4"></circle>
+            <circle cx="18" cy="8" r="2.4"></circle>
+            <path d="M6 8.4v7.2"></path>
+            <path d="M18 10.4c0 4.5-6 3.5-9.5 5.5"></path>
+        </svg>
+        <span>Branch</span>
+    </button>
+
 </div>
                     `
                     : `
@@ -5622,6 +9609,22 @@ function addMessage(
         <span>Edit</span>
     </button>
 
+    <button
+        class="branch-message-btn message-action-btn"
+        type="button"
+        title="Branch from here"
+        aria-label="Branch from here"
+    >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="6" cy="6" r="2.4"></circle>
+            <circle cx="6" cy="18" r="2.4"></circle>
+            <circle cx="18" cy="8" r="2.4"></circle>
+            <path d="M6 8.4v7.2"></path>
+            <path d="M18 10.4c0 4.5-6 3.5-9.5 5.5"></path>
+        </svg>
+        <span>Branch</span>
+    </button>
+
 </div>
                     `
             }
@@ -5634,8 +9637,13 @@ function addMessage(
         );
 
     if (text) {
-        textElement.textContent =
-            text;
+        if (type === "ai") {
+            textElement.innerHTML =
+                renderMarkdown(text);
+        } else {
+            textElement.textContent =
+                text;
+        }
     }
 const timestampElement =
     message.querySelector(
@@ -5698,6 +9706,13 @@ if (timestampElement) {
                 img
             );
     }
+
+    /* FILE (Phase 6 — R2 stored file). The download URL is
+       fetched fresh on click, so it never goes stale. */
+    if (file && file.id) {
+        appendFileDownloadLink(message, file);
+    }
+
     /* EDIT USER MESSAGE */
     if (type === "user") {
 
@@ -5803,7 +9818,7 @@ if (readAloudBtn) {
 
             const utterance =
                 new SpeechSynthesisUtterance(
-                    text || ""
+                    textElement.textContent || ""
                 );
 
             utterance.lang = "bn-BD";
@@ -5859,7 +9874,7 @@ readAloudBtn.innerHTML = `
                 try {
 
                     await navigator.clipboard.writeText(
-                        text || ""
+                        textElement.textContent || ""
                     );
 
 copyBtn.innerHTML = `
@@ -5904,6 +9919,55 @@ copyBtn.innerHTML = `
                     message
                 );
 
+            }
+        );
+    }
+
+    /* PHASE 3 — BRANCH BUTTON (user + AI messages) */
+    const branchBtn =
+        message.querySelector(
+            ".branch-message-btn"
+        );
+
+    if (branchBtn) {
+
+        branchBtn.addEventListener(
+            "click",
+            () => {
+
+                const chat =
+                    getCurrentChat();
+
+                if (
+                    !chat ||
+                    !Array.isArray(chat.messages)
+                ) {
+                    return;
+                }
+
+                const renderedMessages =
+                    Array.from(
+                        messages.querySelectorAll(
+                            ".message"
+                        )
+                    );
+
+                const messageIndex =
+                    renderedMessages.indexOf(
+                        message
+                    );
+
+                if (
+                    messageIndex < 0 ||
+                    !chat.messages[messageIndex]
+                ) {
+                    return;
+                }
+
+                branchChat(
+                    chat,
+                    chat.messages[messageIndex]
+                );
             }
         );
     }
@@ -6120,6 +10184,489 @@ async function saveMessageToCloud(
 }
 
 /* =========================================================
+   PHASE 6 — R2 STORED FILES
+   ========================================================= */
+/* Link an R2 file (from /upload-file or /chat-image) to a
+   saved message, so it can be downloaded later. Never
+   throws: a storage problem must never break the chat. */
+async function linkChatFile(
+    chatId,
+    messageId,
+    fileInfo
+) {
+
+    if (
+        !fileInfo ||
+        !fileInfo.r2_key
+    ) {
+        return null;
+    }
+
+    try {
+
+        const data =
+            await apiRequest(
+                `/chats/${encodeURIComponent(chatId)}/files`,
+                {
+                    method: "POST",
+                    body: makeFormData({
+                        message_id: messageId,
+                        r2_key: fileInfo.r2_key,
+                        filename: fileInfo.filename || "",
+                        size_bytes: fileInfo.size_bytes || 0,
+                        mime_type: fileInfo.mime_type || ""
+                    })
+                }
+            );
+
+        return (data && data.file) || null;
+
+    } catch (error) {
+
+        console.error(
+            "Link file error:",
+            error
+        );
+
+        return null;
+    }
+}
+
+function formatFileSize(bytes) {
+
+    const size =
+        Number(bytes) || 0;
+
+    if (size < 1024) {
+        return size + " B";
+    }
+
+    if (size < 1024 * 1024) {
+        return (size / 1024).toFixed(1) + " KB";
+    }
+
+    return (size / (1024 * 1024)).toFixed(1) + " MB";
+}
+
+/* Append a "download" button for a stored file under a
+   rendered message. The URL is fetched fresh on click
+   (presigned URLs expire after 15 minutes). */
+function appendFileDownloadLink(
+    messageElement,
+    file
+) {
+
+    if (
+        !messageElement ||
+        !file ||
+        !file.id
+    ) {
+        return;
+    }
+
+    const content =
+        messageElement.querySelector(
+            ".message-content"
+        );
+
+    if (!content) {
+        return;
+    }
+
+    if (
+        content.querySelector(
+            ".file-download-link"
+        )
+    ) {
+        return;
+    }
+
+    const fileBtn =
+        document.createElement(
+            "button"
+        );
+
+    fileBtn.type = "button";
+    fileBtn.className = "file-download-link";
+    fileBtn.dataset.fileId = String(file.id);
+    fileBtn.textContent =
+        `📎 ${file.filename || "File"} ` +
+        `(${formatFileSize(file.size_bytes)}) — ডাউনলোড`;
+
+    fileBtn.addEventListener(
+        "click",
+        () => {
+            downloadChatFile(file.id);
+        }
+    );
+
+    content.appendChild(fileBtn);
+}
+
+async function downloadChatFile(fileId) {
+
+    try {
+
+        const data =
+            await apiRequest(
+                `/files/${encodeURIComponent(fileId)}/download`
+            );
+
+        if (data && data.download_url) {
+            window.open(
+                data.download_url,
+                "_blank"
+            );
+
+            return;
+        }
+
+        throw new Error(
+            "Download link পাওয়া যায়নি।"
+        );
+
+    } catch (error) {
+
+        alert(
+            error.message ||
+            "Download করা যায়নি।"
+        );
+    }
+}
+
+/* =========================================================
+   PHASE 3 — BRANCH CHAT
+   ========================================================= */
+
+async function branchChat(chat, messageObj) {
+
+    if (!messageObj) {
+        return;
+    }
+
+    /* Private chats live only in memory — branch locally. */
+    if (
+        String(chat.id).startsWith("private-")
+    ) {
+
+        const index =
+            chat.messages.indexOf(messageObj);
+
+        if (index < 0) {
+            return;
+        }
+
+        const branched = {
+            id:
+                "private-" +
+                Date.now(),
+
+            title:
+                (chat.title || "Private Chat") +
+                " (Branch)",
+
+            pinned: 0,
+
+            folder_id: null,
+
+            messages:
+                chat.messages.slice(0, index + 1)
+        };
+
+        chats.unshift(branched);
+
+        setCurrentChat(branched.id);
+
+        conversationHistory =
+            branched.messages.map(item => ({
+                role: item.role,
+                content: item.content
+            }));
+
+
+        renderMessages(branched);
+
+        cacheChats();
+
+        renderChatList();
+
+        return;
+    }
+
+    if (!messageObj.id) {
+
+        alert(
+            "এই মেসেজটি এখনো save হয়নি। একটু পরে চেষ্টা করো।"
+        );
+
+        return;
+    }
+
+    try {
+
+        const data =
+            await apiRequest(
+                `/chats/${encodeURIComponent(chat.id)}/branch`,
+                {
+                    method: "POST",
+                    body: makeFormData({
+                        message_id:
+                            String(messageObj.id)
+                    })
+                }
+            );
+
+        const remote =
+            data.chat;
+
+        if (!remote) {
+            throw new Error("Branch create failed");
+        }
+
+        const branched = {
+            id: remote.id,
+            title:
+                remote.title ||
+                "New Chat",
+            pinned:
+                Number(remote.pinned) || 0,
+            folder_id:
+                remote.folder_id ?? null,
+            messages: []
+        };
+
+        chats.unshift(branched);
+
+        setCurrentChat(branched.id);
+
+        cacheChats();
+
+        renderChatList();
+
+        await openChat(branched.id);
+
+    } catch (error) {
+
+        console.error(
+            "Branch error:",
+            error
+        );
+
+        alert(
+            "Branch করা যায়নি।"
+        );
+    }
+}
+
+
+/* =========================================================
+   PHASE 3 — SUGGESTED FOLLOW-UPS
+   ========================================================= */
+
+function fallbackFollowUps(userText, aiReply) {
+
+    if (
+        isBengaliText(userText) ||
+        isBengaliText(aiReply)
+    ) {
+        return [
+            "আরও বিস্তারিত বলো",
+            "একটা উদাহরণ দাও",
+            "এরপর কী করবো?",
+        ];
+    }
+
+    return [
+        "Tell me more",
+        "Give an example",
+        "What should I do next?",
+    ];
+}
+
+async function attachFollowUps(
+    aiElement,
+    userText,
+    aiReply
+) {
+
+    if (!aiElement) {
+        return;
+    }
+
+    const content =
+        aiElement.querySelector(
+            ".message-content"
+        );
+
+    if (!content) {
+        return;
+    }
+
+    let suggestions =
+        fallbackFollowUps(userText, aiReply);
+
+    try {
+
+        const data =
+            await apiRequest(
+                "/suggest-followups",
+                {
+                    method: "POST",
+                    body: makeFormData({
+                        message: userText || "",
+                        reply: aiReply || "",
+                        /* The model being chatted with just
+                           answered, so it works — use it for
+                           follow-ups instead of the flaky
+                           tiny title model. */
+                        model: currentModel
+                    })
+                }
+            );
+
+        if (
+            Array.isArray(data.follow_ups) &&
+            data.follow_ups.length
+        ) {
+            suggestions =
+                data.follow_ups.slice(0, 3);
+        }
+
+    } catch (error) {
+
+        console.error(
+            "Follow-ups failed:",
+            error
+        );
+    }
+
+    if (
+        !aiElement.isConnected ||
+        content.querySelector(".followup-chips")
+    ) {
+        return;
+    }
+
+    const wrap =
+        document.createElement("div");
+    wrap.className = "followup-chips";
+
+    suggestions.forEach(text => {
+
+        const chip =
+            document.createElement("button");
+        chip.type = "button";
+        chip.className = "followup-chip";
+        chip.textContent = text;
+
+        chip.addEventListener(
+            "click",
+            () => {
+                messageInput.value = text;
+                messageInput.style.height = "auto";
+                messageInput.focus();
+
+                if (chatForm) {
+                    chatForm.requestSubmit();
+                }
+            }
+        );
+
+        wrap.appendChild(chip);
+    });
+
+    const dismiss =
+        document.createElement("button");
+    dismiss.type = "button";
+    dismiss.className = "followup-dismiss";
+    dismiss.textContent = "✕";
+    dismiss.title = "Hide suggestions";
+
+    dismiss.addEventListener(
+        "click",
+        () => wrap.remove()
+    );
+
+    wrap.appendChild(dismiss);
+
+    content.appendChild(wrap);
+}
+
+async function autoTitleChat(chat, userText, aiReply) {
+
+    try {
+
+        const data =
+            await apiRequest(
+                `/chats/${encodeURIComponent(chat.id)}/auto-title`,
+                {
+                    method: "POST",
+                    body: makeFormData({
+                        message: userText || "",
+                        reply: aiReply || ""
+                    })
+                }
+            );
+
+        if (data.chat && data.chat.title) {
+
+            chat.title =
+                data.chat.title;
+
+            cacheChats();
+
+            renderChatList();
+        }
+
+    } catch (error) {
+
+        console.error(
+            "Auto title error:",
+            error
+        );
+
+        /* Fallback: truncated first message, as before. */
+        try {
+
+            const title =
+                (userText || "")
+                    .slice(0, 40)
+                    .trim();
+
+            if (!title) {
+                return;
+            }
+
+            const data =
+                await apiRequest(
+                    `/chats/${encodeURIComponent(chat.id)}/rename`,
+                    {
+                        method: "PATCH",
+                        body: makeFormData({
+                            title
+                        })
+                    }
+                );
+
+            chat.title =
+                data.chat.title;
+
+            cacheChats();
+
+            renderChatList();
+
+        } catch (fallbackError) {
+
+            console.error(
+                "Auto title fallback error:",
+                fallbackError
+            );
+        }
+    }
+}
+
+
+/* =========================================================
    EDIT MESSAGE
    ========================================================= */
 
@@ -6198,6 +10745,9 @@ async function editMessage(
                 previousHistory
             )
         );
+
+        /* Phase 3: persona + custom instructions. */
+        appendAiPersonalization(formData);
 
         const loadingMessage =
             addLoadingMessage();
@@ -6390,7 +10940,6 @@ if (privateModeEnabled) {
                         item.content
                 })
             );
-            updateContextIndicator();
 
 
         /* -----------------------------------------
@@ -6457,6 +11006,22 @@ if (
     !selectedImage &&
     !selectedFile
 ) {
+    return;
+}
+
+/* Phase 5.1: no provider / no model → block the send
+   with a Bengali message that says what to do. */
+const noModel = requireModelSelected();
+
+if (noModel) {
+    alert(noModel.message);
+
+    if (noModel.openSettings) {
+        openSettingsPanel();
+    } else if (noModel.openChooserFor) {
+        openModelChooser(noModel.openChooserFor);
+    }
+
     return;
 }
 
@@ -6528,71 +11093,24 @@ sendBtn.disabled =
                 ) {
                     chat =
                         await createChat(
-                            message ||
                             "New Chat"
                         );
                 } else if (!chat) {
 
                     chat =
                         await createChat(
-                            message ||
-                            "Image Chat"
+                            "New Chat"
                         );
-                }
-
-
-                /* -----------------------------------------
-                   AUTO TITLE
-                   ----------------------------------------- */
-
-               if (
-    !privateModeEnabled &&
-    chat.title ===
-        "New Chat" &&
-    message
-) {
-
-                    const title =
-                        message.slice(
-                            0,
-                            35
-                        );
-
-                    try {
-
-                        const formData =
-                             new FormData();
-
-                        formData.append(
-                            "title",
-                            title
-                     );
-
-                    const data =
-                         await apiRequest(
-                             `/chats/${encodeURIComponent(chat.id)}/rename`,
-                             {
-                                method: "PATCH",
-                                body: formData
-                             }
-                         );
-
-                        chat.title =
-                            data.chat.title;
-
-                    } catch (error) {
-
-                        console.error(
-                            "Auto title error:",
-                            error
-                        );
-                    }
                 }
 
 
                 /* -----------------------------------------
                    USER MESSAGE
                    ----------------------------------------- */
+                /* Phase 3: the title is generated by the
+                   server AFTER the first AI reply
+                   (autoTitleChat below), so new chats keep
+                   the "New Chat" title until then. */
 
                 const userText =
     message ||
@@ -6610,13 +11128,14 @@ const aiMessage =
             : ""
     );
 
-                addMessage(
-                    "user",
-                    userText,
-                    imageUrl,
-                    true,
-                    new Date().toISOString()
-                );
+                const userMessageElement =
+                    addMessage(
+                        "user",
+                        userText,
+                        imageUrl,
+                        true,
+                        new Date().toISOString()
+                    );
 
                 chat.messages =
                     chat.messages || [];
@@ -6638,7 +11157,6 @@ const aiMessage =
                         userText
                 });
 
-                updateContextIndicator();
                 let savedUser = null;
 
 if (!privateModeEnabled) {
@@ -6662,6 +11180,39 @@ if (!privateModeEnabled) {
                         savedUser.message.id;
                 }
 
+                /* Phase 6 — link the uploaded document to the
+                   saved message so it can be downloaded later.
+                   Private chats have no saved message, so
+                   there is nothing to link there. */
+                if (
+                    !privateModeEnabled &&
+                    savedUser &&
+                    savedUser.message &&
+                    savedUser.message.id &&
+                    selectedFile &&
+                    selectedFile.r2
+                ) {
+
+                    const linkedDocFile =
+                        await linkChatFile(
+                            chat.id,
+                            savedUser.message.id,
+                            selectedFile.r2
+                        );
+
+                    if (linkedDocFile) {
+
+                        chat.messages[
+                            chat.messages.length - 1
+                        ].file = linkedDocFile;
+
+                        appendFileDownloadLink(
+                            userMessageElement,
+                            linkedDocFile
+                        );
+                    }
+                }
+
                 cacheChats();
 
                 renderChatList();
@@ -6682,6 +11233,8 @@ if (!privateModeEnabled) {
                    ----------------------------------------- */
 
                 let response;
+let aiMessageCreated = false;
+let aiElement = null;
 let requestHistory =
     conversationHistory.slice(
         0,
@@ -6697,27 +11250,99 @@ if (selectedFile) {
     });
 }
 
-                if (imageToSend) {
+                setWorkingTitle();
+
+                /* PHASE 4 — DEEP RESEARCH: a multi-search
+                   report instead of a normal streamed reply. */
+                if (
+                    deepResearchEnabled &&
+                    !imageToSend &&
+                    !selectedFile
+                ) {
+                    const researchForm = makeFormData({
+                        question: aiMessage,
+                        model: currentModel
+                    });
+
+                    /* Phase 5.1: the report is written by
+                       the selected custom provider. */
+                    appendCustomProviderFields(researchForm);
+
+                    appendAiPersonalization(researchForm);
+
+                    const researchData = await apiRequest(
+                        "/research",
+                        {
+                            method: "POST",
+                            body: researchForm
+                        }
+                    );
+
+                    if (!researchData || !researchData.success) {
+                        throw new Error(
+                            (researchData && researchData.error) ||
+                            "Research failed."
+                        );
+                    }
+
+                    loadingMessage.remove();
+
+                    response = {
+                        reply: researchData.report,
+                    };
+                } else if (imageToSend) {
 
                     const formData =
                         new FormData();
 
                     formData.append(
                         "message",
-                        message
+                        aiMessage
+                    );
+
+                    /* The image file itself. Without this the
+                       server rejects the request (422: image
+                       field required) and the user only sees
+                       "[object Object]" — the file was never
+                       sent before this fix. */
+                    formData.append(
+                        "image",
+                        imageToSend,
+                        imageToSend.name ||
+                            "image.png"
                     );
 
                     formData.append(
-    "message",
-    aiMessage
+                        "history",
+                        JSON.stringify(
+                            requestHistory
+                        )
+                    );
+
+formData.append(
+    "model",
+    currentModel
 );
 
 formData.append(
-    "history",
-    JSON.stringify(
-        requestHistory
-    )
+    "creativity",
+    String(currentCreativity)
 );
+
+formData.append(
+    "length",
+    currentAnswerLength
+);
+
+                    /* Phase 3: persona + custom instructions. */
+                    appendAiPersonalization(formData);
+
+                    /* Phase 6 — the chat id is only used for the
+                       R2 key prefix (ms-gpt/<chat-id>/...). */
+                    formData.append(
+                        "chat_id",
+                        String(chat.id)
+                    );
 
                     response =
                         await apiRequest(
@@ -6728,6 +11353,46 @@ formData.append(
                                     formData
                             }
                         );
+
+                    /* Phase 6 — link the stored image to the
+                       saved user message so it can be downloaded
+                       later. A storage warning is shown once and
+                       never blocks the reply. */
+                    if (
+                        response &&
+                        response.r2_warning
+                    ) {
+                        alert(response.r2_warning);
+                    }
+
+                    if (
+                        response &&
+                        response.file &&
+                        !privateModeEnabled &&
+                        savedUser &&
+                        savedUser.message &&
+                        savedUser.message.id
+                    ) {
+
+                        const linkedImageFile =
+                            await linkChatFile(
+                                chat.id,
+                                savedUser.message.id,
+                                response.file
+                            );
+
+                        if (linkedImageFile) {
+
+                            chat.messages[
+                                chat.messages.length - 1
+                            ].file = linkedImageFile;
+
+                            appendFileDownloadLink(
+                                userMessageElement,
+                                linkedImageFile
+                            );
+                        }
+                    }
 
                 } else {
 
@@ -6751,15 +11416,153 @@ formData.append(
                         String(webSearchEnabled)
                     );
 
-                    response =
-                        await apiRequest(
-                            "/chat",
+                    formData.append(
+                        "model",
+                        currentModel
+                    );
+
+                    /* Phase 5: custom provider — the key
+                       travels with this request only. */
+                    appendCustomProviderFields(formData);
+
+                    formData.append(
+                        "creativity",
+                        String(currentCreativity)
+                    );
+
+                    formData.append(
+                        "length",
+                        currentAnswerLength
+                    );
+
+                    /* Phase 3: persona + custom instructions. */
+                    appendAiPersonalization(formData);
+
+                    /* Stream the reply into a live AI message. */
+                    loadingMessage.remove();
+
+                    aiElement = addMessage(
+                        "ai",
+                        "",
+                        null,
+                        true,
+                        new Date().toISOString()
+                    );
+
+                    const aiTextElement =
+                        aiElement.querySelector(
+                            ".message-text"
+                        );
+
+                    const aiAvatar =
+                        aiElement.querySelector(
+                            ".avatar"
+                        );
+
+                    if (aiAvatar) {
+                        aiAvatar.classList.add(
+                            "avatar-thinking"
+                        );
+                    }
+
+                    if (aiTextElement) {
+                        aiTextElement.classList.add(
+                            "streaming"
+                        );
+
+                        aiTextElement.innerHTML = `
+                            <span class="thinking-dots">
+                                <span></span>
+                                <span></span>
+                                <span></span>
+                            </span>
+                        `;
+                    }
+
+                    streamController =
+                        new AbortController();
+
+                    showStopButton();
+
+                    let streamedReply = "";
+                    let streamAborted = false;
+
+                    try {
+
+                        streamedReply = await streamChat(
+                            formData,
                             {
-                                method: "POST",
-                                body:
-                                    formData
+                                signal:
+                                    streamController.signal,
+
+                                onDelta: full => {
+                                    if (aiTextElement) {
+                                        aiTextElement.innerHTML =
+                                            renderMarkdown(full) +
+                                            '<span class="stream-cursor"></span>';
+
+                                        if (autoScrollEnabled) {
+                                            scrollToBottom();
+                                        }
+                                    }
+                                },
                             }
                         );
+
+                    } catch (streamError) {
+
+                        if (
+                            streamError &&
+                            streamError.name === "AbortError"
+                        ) {
+                            streamAborted = true;
+                        } else if (
+                            streamError &&
+                            streamError.partial
+                        ) {
+                            streamedReply =
+                                streamError.partial;
+                        } else {
+                            aiElement.remove();
+                            throw streamError;
+                        }
+
+                    } finally {
+
+                        streamController = null;
+
+                        hideStopButton();
+
+                        if (aiAvatar) {
+                            aiAvatar.classList.remove(
+                                "avatar-thinking"
+                            );
+                        }
+
+                        if (aiTextElement) {
+                            aiTextElement.classList.remove(
+                                "streaming"
+                            );
+
+                            aiTextElement.innerHTML =
+                                renderMarkdown(
+                                    streamedReply
+                                );
+                        }
+                    }
+
+                    if (!streamedReply && !streamAborted) {
+                        aiElement.remove();
+                        throw new Error(
+                            "No response received."
+                        );
+                    }
+
+                    aiMessageCreated = true;
+
+                    response = {
+                        reply: streamedReply,
+                    };
                 }
 
 
@@ -6774,13 +11577,16 @@ formData.append(
                     response.reply ||
                     "No response received.";
 
-                addMessage(
-                    "ai",
-                    aiReply,
-                    null,
-                    true,
-                    new Date().toISOString()
-                );
+                if (!aiMessageCreated) {
+                    aiElement = addMessage(
+                        "ai",
+                        aiReply,
+                        null,
+                        true,
+                        new Date().toISOString()
+                    );
+                }
+
                 showAINotification();
 
                 chat.messages.push({
@@ -6800,7 +11606,6 @@ formData.append(
                 });
 
 
-                updateContextIndicator();
 
                 let savedAssistant = null;
 
@@ -6823,6 +11628,36 @@ formData.append(
                     ].id =
                         savedAssistant.message.id;
                 }
+
+                /* -----------------------------------------
+                   PHASE 3 — AUTO TITLE + FOLLOW-UPS
+                   ----------------------------------------- */
+
+                if (
+                    !privateModeEnabled &&
+                    chat.title === "New Chat"
+                ) {
+                    autoTitleChat(
+                        chat,
+                        userText,
+                        aiReply
+                    );
+                }
+
+                attachFollowUps(
+                    aiElement,
+                    userText,
+                    aiReply
+                );
+
+                /* PHASE 4 — auto-read the reply aloud
+                   when the Voice Replies toggle is on. */
+                maybeAutoRead(aiReply);
+
+                /* Phase 5 — Live Voice Chat: read aloud in
+                   voice mode (when the toggle above did
+                   not) and resume listening. */
+                maybeVoiceChatRead(aiReply);
 
                 cacheChats();
 
@@ -6871,6 +11706,8 @@ formData.append(
 
             } finally {
 
+                resetTitle();
+
                 sendBtn.disabled =
                     false;
 
@@ -6910,9 +11747,9 @@ if (newChatBtn) {
 
             try {
 
-                await createChat(
-                    "New Chat"
-                );
+                /* Phase 4.2: lazy creation — no server
+                   chat yet, only clear the view. */
+                startNewChat();
 
                 if (searchInput) {
                     searchInput.value =
@@ -7324,3 +12161,1913 @@ async function initializeApp() {
 
 initializeApp();
 
+
+
+/* =========================================================
+   PHASE 4 — COMMAND PALETTE, ARTIFACTS, CANVAS,
+   DEEP RESEARCH, IMAGE GENERATION, VOICE, PDF EXPORT
+   ========================================================= */
+
+/* ---------- Phase 4 state ---------- */
+
+let deepResearchEnabled =
+    localStorage.getItem(
+        "personalAI_deepResearch"
+    ) === "true";
+
+let autoReadEnabled =
+    localStorage.getItem(
+        "personalAI_autoRead"
+    ) === "true";
+
+
+/* ---------- Voice: speak + auto-read (Phase 4) ---------- */
+
+function p4CleanSpokenText(text) {
+    let clean = String(text || "");
+
+    clean = clean.replace(
+        /```[\s\S]*?```/g,
+        " "
+    );
+
+    clean = clean.replace(
+        /\[([^\]]+)\]\([^)]+\)/g,
+        "$1"
+    );
+
+    clean = clean.replace(
+        /[*#_`>|]/g,
+        " "
+    );
+
+    clean = clean.replace(
+        /\s+/g,
+        " "
+    ).trim();
+
+    return clean.slice(0, 2000);
+}
+
+function p4SpeakText(text, lang, onEnd) {
+    if (!("speechSynthesis" in window)) {
+        return false;
+    }
+
+    try {
+        speechSynthesis.cancel();
+
+        const utterance =
+            new SpeechSynthesisUtterance(text);
+
+        /* Phase 5: Live Voice Chat reads in the voice
+           language (bn-BD or en-US); everything else
+           keeps the old bn-BD default. */
+        utterance.lang = lang || "bn-BD";
+        utterance.rate = 1;
+        utterance.pitch = 1;
+
+        if (onEnd) {
+            utterance.onend = onEnd;
+        }
+
+        speechSynthesis.speak(utterance);
+
+        return true;
+    } catch (error) {
+        return false;
+    }
+}
+
+function maybeAutoRead(text) {
+    if (!autoReadEnabled) {
+        return;
+    }
+
+    const clean = p4CleanSpokenText(text);
+
+    if (!clean) {
+        return;
+    }
+
+    /* Phase 5: Live Voice Chat is on — read in the voice
+       language and resume listening when the reply
+       finishes being read. */
+    if (voiceChatActive) {
+        p4SpeakText(
+            clean,
+            voiceChatLang,
+            () => {
+                voiceChatResumeListening();
+            }
+        );
+
+        return;
+    }
+
+    p4SpeakText(clean);
+}
+
+
+/* ---------- Live Voice Chat (Phase 5) ----------
+   FREE only: the browser's built-in Web Speech API
+   (SpeechRecognition) for speech-to-text + the Phase 4
+   speechSynthesis for text-to-speech. No paid realtime API,
+   no new keys, no server cost.
+   Flow: tap the big mic → listen → the final transcript
+   auto-sends as a NORMAL chat message (same /chat path,
+   current model, saved in history) → the AI reply is read
+   aloud while voice mode is on → listening resumes, until
+   Stop. Needs Chrome + mic permission + internet
+   (recognition itself runs through Google's servers). */
+
+const voiceChatPanel =
+    document.getElementById("voiceChatPanel");
+const voiceChatMic =
+    document.getElementById("voiceChatMic");
+const voiceChatStopBtn =
+    document.getElementById("voiceChatStop");
+const voiceChatCloseBtn =
+    document.getElementById("voiceChatClose");
+const voiceChatStatus =
+    document.getElementById("voiceChatStatus");
+const voiceChatInterim =
+    document.getElementById("voiceChatInterim");
+const voiceChatFinal =
+    document.getElementById("voiceChatFinal");
+const voiceChatError =
+    document.getElementById("voiceChatError");
+const voiceChatLangSelect =
+    document.getElementById("voiceChatLang");
+
+let voiceChatRecognition = null;
+let voiceChatListening = false;
+let voiceChatActive = false;
+let voiceChatPaused = false;
+let voiceChatStoppingForSend = false;
+
+let voiceChatLang =
+    localStorage.getItem("personalAI_voiceLang") ||
+    "bn-BD";
+
+if (
+    voiceChatLang !== "bn-BD" &&
+    voiceChatLang !== "en-US"
+) {
+    voiceChatLang = "bn-BD";
+}
+
+if (voiceChatLangSelect) {
+    voiceChatLangSelect.value = voiceChatLang;
+}
+
+function voiceChatSupported() {
+    return (
+        "SpeechRecognition" in window ||
+        "webkitSpeechRecognition" in window
+    );
+}
+
+function voiceChatSetStatus(text) {
+    if (voiceChatStatus) {
+        voiceChatStatus.textContent = text;
+    }
+}
+
+function voiceChatShowError(text) {
+    if (!voiceChatError) {
+        return;
+    }
+
+    if (text) {
+        voiceChatError.textContent = text;
+        voiceChatError.hidden = false;
+    } else {
+        voiceChatError.textContent = "";
+        voiceChatError.hidden = true;
+    }
+}
+
+function voiceChatErrorText(code) {
+    if (
+        code === "not-allowed" ||
+        code === "service-not-allowed"
+    ) {
+        return (
+            "মাইকের অনুমতি দেওয়া হয়নি — ব্রাউজারের "
+            + "ঠিকানা বারের মাইক আইকনে চাপ দিয়ে অনুমতি "
+            + "দাও, তারপর আবার চেষ্টা করো।"
+        );
+    }
+
+    if (code === "no-speech") {
+        return "কোনো কথা শোনা যায়নি — আবার বলো।";
+    }
+
+    if (code === "audio-capture") {
+        return (
+            "মাইক পাওয়া যায়নি — ডিভাইসে মাইক লাগানো "
+            + "আছে কি না দেখো।"
+        );
+    }
+
+    if (code === "network") {
+        return (
+            "ভয়েস চেনার জন্য ইন্টারনেট লাগে — সংযোগ "
+            + "দেখে আবার চেষ্টা করো।"
+        );
+    }
+
+    return "ভয়েস শোনা যায়নি — আবার চেষ্টা করো।";
+}
+
+function voiceChatMakeRecognition() {
+    const SpeechRecognition =
+        window.SpeechRecognition ||
+        window.webkitSpeechRecognition;
+
+    const recognition = new SpeechRecognition();
+
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.lang = voiceChatLang;
+
+    recognition.onstart = () => {
+        voiceChatListening = true;
+        voiceChatShowError("");
+
+        if (voiceChatMic) {
+            voiceChatMic.classList.add("listening");
+            voiceChatMic.title = "Stop listening";
+        }
+
+        voiceChatSetStatus("শুনছি… বলো");
+    };
+
+    recognition.onresult = event => {
+        let interim = "";
+        let finalText = "";
+
+        for (
+            let i = event.resultIndex;
+            i < event.results.length;
+            i++
+        ) {
+            const result = event.results[i];
+
+            if (result.isFinal) {
+                finalText += result[0].transcript;
+            } else {
+                interim += result[0].transcript;
+            }
+        }
+
+        if (voiceChatInterim) {
+            voiceChatInterim.textContent = interim;
+        }
+
+        if (finalText.trim()) {
+            if (voiceChatFinal) {
+                voiceChatFinal.textContent =
+                    finalText.trim();
+            }
+
+            if (voiceChatInterim) {
+                voiceChatInterim.textContent = "";
+            }
+
+            voiceChatSendTranscript(finalText.trim());
+        }
+    };
+
+    recognition.onerror = event => {
+        /* "aborted" fires when we stop() on purpose. */
+        if (event.error === "aborted") {
+            return;
+        }
+
+        voiceChatShowError(
+            voiceChatErrorText(event.error)
+        );
+
+        if (event.error === "no-speech") {
+            voiceChatSetStatus(
+                "কিছু শোনা যায়নি — আবার বলো"
+            );
+            return;
+        }
+
+        voiceChatSetStatus(
+            "শুরু করতে মাইকে চাপ দাও"
+        );
+    };
+
+    recognition.onend = () => {
+        voiceChatListening = false;
+
+        if (voiceChatMic) {
+            voiceChatMic.classList.remove("listening");
+            voiceChatMic.title = "Start listening";
+        }
+
+        /* Stopped on purpose to send the transcript: the
+           reply hook resumes listening after the AI
+           answers. A natural end (e.g. a silence timeout)
+           while voice mode is on restarts listening. */
+        if (voiceChatStoppingForSend) {
+            return;
+        }
+
+        if (voiceChatActive && !voiceChatPaused) {
+            voiceChatStartListening();
+        }
+    };
+
+    return recognition;
+}
+
+function voiceChatStartListening() {
+    if (!voiceChatSupported()) {
+        voiceChatShowError(
+            "এই ব্রাউজারে ভয়েস চেনা যায় না — "
+            + "Chrome ব্যবহার করো।"
+        );
+        return;
+    }
+
+    voiceChatStoppingForSend = false;
+    voiceChatPaused = false;
+
+    if (voiceChatListening && voiceChatRecognition) {
+        return;
+    }
+
+    if (!voiceChatRecognition) {
+        voiceChatRecognition =
+            voiceChatMakeRecognition();
+    }
+
+    voiceChatRecognition.lang = voiceChatLang;
+
+    try {
+        voiceChatRecognition.start();
+    } catch (error) {
+        /* start() throws if it is already started. */
+    }
+}
+
+function voiceChatStopListening() {
+    voiceChatPaused = true;
+
+    if (voiceChatRecognition) {
+        try {
+            voiceChatRecognition.stop();
+        } catch (error) {
+            /* Already stopped. */
+        }
+    }
+}
+
+function voiceChatStopAll() {
+    voiceChatActive = false;
+    voiceChatPaused = false;
+    voiceChatStoppingForSend = false;
+
+    voiceChatStopListening();
+
+    if ("speechSynthesis" in window) {
+        try {
+            speechSynthesis.cancel();
+        } catch (error) {
+            /* No speech to cancel. */
+        }
+    }
+}
+
+function voiceChatResumeListening() {
+    if (!voiceChatActive) {
+        return;
+    }
+
+    voiceChatStartListening();
+}
+
+function voiceChatSendTranscript(text) {
+    if (!text) {
+        return;
+    }
+
+    /* Stop listening for this turn; the reply hook starts
+       it again after the AI answers. */
+    voiceChatStoppingForSend = true;
+
+    if (voiceChatRecognition) {
+        try {
+            voiceChatRecognition.stop();
+        } catch (error) {
+            /* Already stopped. */
+        }
+    }
+
+    voiceChatSetStatus("পাঠানো হচ্ছে…");
+
+    /* Edit mode, or a reply already generating: do not
+       auto-send, just drop the text into the composer. */
+    const busy =
+        editingMessageIndex !== null ||
+        (stopBtn && stopBtn.style.display !== "none");
+
+    if (!messageInput || !chatForm) {
+        voiceChatStoppingForSend = false;
+        return;
+    }
+
+    messageInput.value = text;
+
+    messageInput.dispatchEvent(new Event("input"));
+
+    if (busy) {
+        voiceChatStoppingForSend = false;
+
+        voiceChatSetStatus(
+            "লেখা বসানো হয়েছে — Send চাপ দাও"
+        );
+
+        return;
+    }
+
+    /* The normal submit flow: creates the chat if needed,
+       streams the reply, saves it, then maybeAutoRead /
+       maybeVoiceChatRead reads it aloud. */
+    chatForm.requestSubmit();
+}
+
+/* Read the reply aloud in voice mode when the Voice
+   Replies toggle is OFF (when it is ON, maybeAutoRead
+   already read it). Then resume listening. */
+function maybeVoiceChatRead(text) {
+    if (!voiceChatActive || autoReadEnabled) {
+        return;
+    }
+
+    voiceChatStoppingForSend = false;
+
+    const clean = p4CleanSpokenText(text);
+
+    if (!clean) {
+        voiceChatResumeListening();
+        return;
+    }
+
+    const spoken = p4SpeakText(
+        clean,
+        voiceChatLang,
+        () => {
+            voiceChatResumeListening();
+        }
+    );
+
+    if (!spoken) {
+        voiceChatResumeListening();
+    }
+}
+
+function openVoiceChatPanel() {
+    if (!voiceChatPanel) {
+        return;
+    }
+
+    voiceChatPanel.hidden = false;
+
+    if (!voiceChatSupported()) {
+        voiceChatShowError(
+            "এই ব্রাউজারে ভয়েস চেনা যায় না — Chrome "
+            + "ব্যবহার করো (Firefox/Safari-তে ভয়েস চেনা "
+            + "চলে না)।"
+        );
+
+        if (voiceChatMic) {
+            voiceChatMic.disabled = true;
+        }
+
+        return;
+    }
+
+    voiceChatShowError("");
+}
+
+function closeVoiceChatPanel() {
+    voiceChatStopAll();
+
+    if (voiceChatPanel) {
+        voiceChatPanel.hidden = true;
+    }
+}
+
+if (voiceChatMic) {
+    voiceChatMic.addEventListener("click", () => {
+        if (!voiceChatSupported()) {
+            voiceChatShowError(
+                "এই ব্রাউজারে ভয়েস চেনা যায় না — "
+                + "Chrome ব্যবহার করো।"
+            );
+            return;
+        }
+
+        if (voiceChatListening) {
+            voiceChatStopListening();
+
+            voiceChatSetStatus(
+                "থেমে গেছে — আবার শুনতে মাইকে চাপ দাও"
+            );
+
+            return;
+        }
+
+        voiceChatActive = true;
+        voiceChatStartListening();
+    });
+}
+
+if (voiceChatStopBtn) {
+    voiceChatStopBtn.addEventListener(
+        "click",
+        () => {
+            voiceChatStopAll();
+
+            voiceChatSetStatus(
+                "থেমে গেছে — আবার শুনতে মাইকে চাপ দাও"
+            );
+        }
+    );
+}
+
+if (voiceChatCloseBtn) {
+    voiceChatCloseBtn.addEventListener(
+        "click",
+        closeVoiceChatPanel
+    );
+}
+
+if (voiceChatPanel) {
+    voiceChatPanel.addEventListener(
+        "click",
+        event => {
+            if (event.target === voiceChatPanel) {
+                closeVoiceChatPanel();
+            }
+        }
+    );
+}
+
+if (voiceChatLangSelect) {
+    voiceChatLangSelect.addEventListener(
+        "change",
+        () => {
+            voiceChatLang = voiceChatLangSelect.value;
+
+            localStorage.setItem(
+                "personalAI_voiceLang",
+                voiceChatLang
+            );
+
+            /* Applies from the next listening start. */
+            if (voiceChatRecognition) {
+                voiceChatRecognition.lang = voiceChatLang;
+            }
+        }
+    );
+}
+
+
+/* ---------- Print / PDF export (Phase 4) ---------- */
+
+function p4PrintDocument(title, blocks) {
+    const area =
+        document.getElementById("printArea");
+
+    if (!area) {
+        return;
+    }
+
+    let html =
+        "<h1>" +
+        escapeHtml(title) +
+        "</h1>";
+
+    html +=
+        '<div class="print-meta">MS GPT • ' +
+        escapeHtml(
+            new Date().toLocaleString()
+        ) +
+        "</div>";
+
+    blocks.forEach(block => {
+        if (block.heading) {
+            html +=
+                "<h2>" +
+                escapeHtml(block.heading) +
+                "</h2>";
+        }
+
+        html +=
+            "<p>" +
+            escapeHtml(block.text || "") +
+            "</p>";
+    });
+
+    area.innerHTML = html;
+
+    window.print();
+}
+
+function p4PrintCurrentChat() {
+    if (!conversationHistory.length) {
+        alert("এই chat-এ কোনো message নেই।");
+        return;
+    }
+
+    const chat = getCurrentChat();
+
+    const blocks =
+        conversationHistory.map(message => ({
+            heading:
+                message.role === "user"
+                    ? "You"
+                    : "MS GPT",
+            text: message.content || "",
+        }));
+
+    p4PrintDocument(
+        (chat && chat.title) || "MS GPT Chat",
+        blocks
+    );
+}
+
+function p4PrintCanvas() {
+    const titleEl =
+        document.getElementById("canvasTitle");
+
+    const editor =
+        document.getElementById("canvasEditor");
+
+    const title =
+        (titleEl && titleEl.value || "").trim() ||
+        "Untitled";
+
+    const content =
+        editor ? editor.value || "" : "";
+
+    p4PrintDocument(title, [
+        { heading: "", text: content },
+    ]);
+}
+
+
+/* ---------- Deep Research toggle (Phase 4) ---------- */
+
+function updateDeepResearchButton() {
+    const btn =
+        document.getElementById("deepResearchBtn");
+
+    if (!btn) {
+        return;
+    }
+
+    btn.classList.toggle(
+        "active",
+        deepResearchEnabled
+    );
+
+    btn.setAttribute(
+        "aria-pressed",
+        String(deepResearchEnabled)
+    );
+
+    btn.title =
+        deepResearchEnabled
+            ? "Deep Research: ON — click to turn OFF"
+            : "Deep Research: OFF — click to turn ON";
+}
+
+function toggleDeepResearch() {
+    deepResearchEnabled =
+        !deepResearchEnabled;
+
+    localStorage.setItem(
+        "personalAI_deepResearch",
+        String(deepResearchEnabled)
+    );
+
+    updateDeepResearchButton();
+}
+
+function p4ClosePlusMenu() {
+    const menu =
+        document.getElementById("plusMenu");
+
+    const btn =
+        document.getElementById("plusMenuBtn");
+
+    if (menu) {
+        menu.hidden = true;
+    }
+
+    if (btn) {
+        btn.setAttribute(
+            "aria-expanded",
+            "false"
+        );
+    }
+}
+
+
+/* ---------- Command palette — Ctrl+K (Phase 4) ---------- */
+
+const p4PaletteEl =
+    document.getElementById("commandPalette");
+
+const p4PaletteInput =
+    document.getElementById("commandPaletteInput");
+
+const p4PaletteList =
+    document.getElementById("commandPaletteList");
+
+let p4PaletteItems = [];
+let p4PaletteSelected = 0;
+let p4PaletteOpen = false;
+
+function p4PaletteActions() {
+    const actions = [
+        {
+            icon: "＋",
+            label: "New Chat",
+            hint: "Chat",
+            run: () => { startNewChat(); },
+        },
+        {
+            icon: "▦",
+            label: "New Canvas",
+            hint: "Document",
+            run: () => { openCanvas(); },
+        },
+        {
+            icon: "🔍",
+            label: deepResearchEnabled
+                ? "Deep Research: On — turn off"
+                : "Deep Research: Off — turn on",
+            hint: "Toggle",
+            run: () => { toggleDeepResearch(); },
+        },
+        {
+            icon: "🖼",
+            label: "Generate Image",
+            hint: "Sana",
+            run: () => { openImageGenDialog(); },
+        },
+        {
+            icon: "🌐",
+            label: "Toggle Web Search",
+            hint: webSearchEnabled ? "On" : "Off",
+            run: () => {
+                const btn =
+                    document.getElementById(
+                        "webSearchBtn"
+                    );
+
+                if (btn) {
+                    btn.click();
+                }
+            },
+        },
+        {
+            icon: "🔒",
+            label: "Toggle Private Mode",
+            hint: privateModeEnabled ? "On" : "Off",
+            run: () => {
+                const btn =
+                    document.getElementById(
+                        "privateModeBtn"
+                    );
+
+                if (btn) {
+                    btn.click();
+                }
+            },
+        },
+        {
+            icon: "⚙",
+            label: "Open Settings",
+            hint: "",
+            run: () => { openSettingsPanel(); },
+        },
+        {
+            icon: "⎙",
+            label: "Export Chat as PDF",
+            hint: "Print",
+            run: () => { p4PrintCurrentChat(); },
+        },
+    ];
+
+    /* Phase 5.1: no built-in models any more — the
+       palette offers the custom providers (open the
+       model chooser) and the models already known
+       for them. */
+    loadCustomProviders().forEach(provider => {
+        actions.push({
+            icon: "◆",
+            label: "Model: " + provider.name + " — মডেল বাছো",
+            hint: "Provider",
+            run: () => { openModelChooser(provider.id); },
+        });
+
+        knownModelsForProvider(provider.id).forEach(
+            modelId => {
+                actions.push({
+                    icon: "◆",
+                    label: "Model: " + modelId,
+                    hint: provider.name,
+                    run: () => {
+                        setModel(
+                            customModelValue(
+                                provider.id,
+                                modelId
+                            )
+                        );
+                        populateModelPicker();
+                    },
+                });
+            }
+        );
+    });
+
+    return actions;
+}
+
+function p4RenderPalette() {
+    const query =
+        (p4PaletteInput.value || "")
+            .trim()
+            .toLowerCase();
+
+    const items = [];
+
+    const matchingChats =
+        (chats || []).filter(chat =>
+            (chat.title || "")
+                .toLowerCase()
+                .includes(query)
+        );
+
+    matchingChats
+        .slice(0, query ? 8 : 5)
+        .forEach(chat => {
+            items.push({
+                icon: "💬",
+                label: chat.title || "New Chat",
+                hint: "Chat",
+                run: () => { openChat(chat); },
+            });
+        });
+
+    p4PaletteActions()
+        .filter(action =>
+            !query ||
+            action.label
+                .toLowerCase()
+                .includes(query)
+        )
+        .forEach(action => items.push(action));
+
+    p4PaletteItems = items;
+    p4PaletteSelected = 0;
+
+    p4PaletteList.innerHTML = "";
+
+    if (!items.length) {
+        p4PaletteList.innerHTML =
+            '<div class="command-palette-empty">' +
+            "Nothing found.</div>";
+
+        return;
+    }
+
+    items.forEach((item, index) => {
+        const btn =
+            document.createElement("button");
+
+        btn.type = "button";
+
+        btn.className =
+            "command-palette-item" +
+            (index === 0 ? " selected" : "");
+
+        btn.innerHTML =
+            '<span class="command-palette-item-icon">' +
+            escapeHtml(item.icon) +
+            "</span><span>" +
+            escapeHtml(item.label) +
+            "</span>" +
+            (item.hint
+                ? '<span class="command-palette-item-hint">' +
+                  escapeHtml(item.hint) +
+                  "</span>"
+                : "");
+
+        btn.addEventListener(
+            "click",
+            () => {
+                p4ClosePalette();
+                item.run();
+            }
+        );
+
+        p4PaletteList.appendChild(btn);
+    });
+}
+
+function p4MarkPaletteSelected() {
+    const rows =
+        p4PaletteList.querySelectorAll(
+            ".command-palette-item"
+        );
+
+    rows.forEach((row, index) => {
+        row.classList.toggle(
+            "selected",
+            index === p4PaletteSelected
+        );
+    });
+}
+
+function p4OpenPalette() {
+    if (!p4PaletteEl) {
+        return;
+    }
+
+    p4PaletteOpen = true;
+    p4PaletteEl.hidden = false;
+    p4PaletteInput.value = "";
+    p4RenderPalette();
+    p4PaletteInput.focus();
+}
+
+function p4ClosePalette() {
+    if (!p4PaletteEl) {
+        return;
+    }
+
+    p4PaletteOpen = false;
+    p4PaletteEl.hidden = true;
+}
+
+
+/* ---------- Artifact panel (Phase 4) ---------- */
+
+let p4Artifacts = [];
+let p4ActiveArtifact = -1;
+
+function p4OpenArtifact(lang, code) {
+    const panel =
+        document.getElementById("artifactPanel");
+
+    if (!panel) {
+        return;
+    }
+
+    p4Artifacts.push({
+        lang: (lang || "code").trim() || "code",
+        code: code || "",
+        title:
+            ((lang || "code").trim() || "code") +
+            " · " +
+            (p4Artifacts.length + 1),
+    });
+
+    p4ShowArtifact(p4Artifacts.length - 1);
+    panel.hidden = false;
+}
+
+function p4ShowArtifact(index) {
+    const artifact = p4Artifacts[index];
+
+    if (!artifact) {
+        return;
+    }
+
+    p4ActiveArtifact = index;
+
+    const tabsEl =
+        document.getElementById("artifactTabs");
+
+    const codeEl =
+        document.getElementById("artifactCode");
+
+    const codeTextEl =
+        document.getElementById("artifactCodeText");
+
+    const previewEl =
+        document.getElementById("artifactPreview");
+
+    const previewBtn =
+        document.getElementById(
+            "artifactPreviewToggle"
+        );
+
+    const langEl =
+        document.getElementById("artifactLang");
+
+    tabsEl.innerHTML = "";
+
+    p4Artifacts.forEach((item, i) => {
+        const tab =
+            document.createElement("button");
+
+        tab.type = "button";
+
+        tab.className =
+            "artifact-tab" +
+            (i === index ? " active" : "");
+
+        tab.textContent = item.title;
+
+        tab.addEventListener(
+            "click",
+            () => p4ShowArtifact(i)
+        );
+
+        tabsEl.appendChild(tab);
+    });
+
+    const isHtml =
+        artifact.lang === "html" ||
+        artifact.lang === "htm";
+
+    if (previewBtn) {
+        previewBtn.hidden = !isHtml;
+        previewBtn.textContent = "Preview";
+    }
+
+    if (previewEl) {
+        previewEl.hidden = true;
+    }
+
+    if (codeEl) {
+        codeEl.hidden = false;
+    }
+
+    if (codeTextEl) {
+        codeTextEl.textContent = artifact.code;
+    }
+
+    if (langEl) {
+        langEl.textContent = artifact.lang;
+    }
+}
+
+function p4CloseArtifact() {
+    const panel =
+        document.getElementById("artifactPanel");
+
+    if (panel) {
+        panel.hidden = true;
+    }
+}
+
+
+/* ---------- Canvas (Phase 4) ---------- */
+
+let p4CanvasChatId = null;
+
+function p4CanvasKey(chatId) {
+    return "personalAI_canvas_" + (chatId || "global");
+}
+
+async function openCanvas() {
+    const panel =
+        document.getElementById("canvasPanel");
+
+    if (!panel) {
+        return;
+    }
+
+    const chat = getCurrentChat();
+
+    p4CanvasChatId =
+        chat && chat.id ? chat.id : "global";
+
+    const titleEl =
+        document.getElementById("canvasTitle");
+
+    const editor =
+        document.getElementById("canvasEditor");
+
+    const statusEl =
+        document.getElementById("canvasStatus");
+
+    let loaded = null;
+
+    if (chat && chat.id && !privateModeEnabled) {
+        try {
+            const data = await apiRequest(
+                "/canvas/" +
+                    encodeURIComponent(chat.id)
+            );
+
+            if (data && data.success && data.doc) {
+                loaded = data.doc;
+            }
+        } catch (error) {
+            /* Fall through to the local copy. */
+        }
+    }
+
+    if (!loaded) {
+        try {
+            const raw = localStorage.getItem(
+                p4CanvasKey(p4CanvasChatId)
+            );
+
+            if (raw) {
+                loaded = JSON.parse(raw);
+            }
+        } catch (error) {
+            loaded = null;
+        }
+    }
+
+    if (loaded) {
+        titleEl.value = loaded.title || "";
+        editor.value = loaded.content || "";
+
+        if (statusEl) {
+            statusEl.textContent = "Loaded ✓";
+        }
+    } else if (statusEl) {
+        statusEl.textContent = "";
+    }
+
+    panel.hidden = false;
+    editor.focus();
+}
+
+function closeCanvas() {
+    saveCanvas(false);
+
+    const panel =
+        document.getElementById("canvasPanel");
+
+    if (panel) {
+        panel.hidden = true;
+    }
+}
+
+async function saveCanvas(showStatus) {
+    const titleEl =
+        document.getElementById("canvasTitle");
+
+    const editor =
+        document.getElementById("canvasEditor");
+
+    const statusEl =
+        document.getElementById("canvasStatus");
+
+    const title =
+        (titleEl && titleEl.value || "").trim() ||
+        "Untitled";
+
+    const content =
+        editor ? editor.value || "" : "";
+
+    try {
+        localStorage.setItem(
+            p4CanvasKey(p4CanvasChatId),
+            JSON.stringify({
+                title,
+                content,
+                updated_at:
+                    new Date().toISOString(),
+            })
+        );
+    } catch (error) {
+        /* Storage full or unavailable — server copy
+           below is the backup. */
+    }
+
+    if (
+        p4CanvasChatId &&
+        p4CanvasChatId !== "global" &&
+        !privateModeEnabled
+    ) {
+        try {
+            await apiRequest(
+                "/canvas/" +
+                    encodeURIComponent(p4CanvasChatId),
+                {
+                    method: "POST",
+                    body: makeFormData({
+                        title,
+                        content,
+                    }),
+                }
+            );
+        } catch (error) {
+            /* Local copy already saved. */
+        }
+    }
+
+    if (showStatus !== false && statusEl) {
+        statusEl.textContent =
+            "Saved ✓ " +
+            new Date().toLocaleTimeString();
+    }
+}
+
+async function canvasAiWrite(improve) {
+    const promptEl =
+        document.getElementById("canvasAiPrompt");
+
+    const editor =
+        document.getElementById("canvasEditor");
+
+    const statusEl =
+        document.getElementById("canvasStatus");
+
+    const instruction =
+        (promptEl && promptEl.value || "").trim();
+
+    const current =
+        editor ? editor.value || "" : "";
+
+    let message = "";
+
+    if (improve) {
+        if (!current.trim()) {
+            if (statusEl) {
+                statusEl.textContent =
+                    "Nothing to improve yet — " +
+                    "write something first.";
+            }
+
+            return;
+        }
+
+        message =
+            "Improve and expand the following document. " +
+            "Keep its meaning, fix structure and clarity, " +
+            "keep the same language:\n\n" +
+            current.slice(0, 12000);
+    } else {
+        if (!instruction) {
+            if (statusEl) {
+                statusEl.textContent =
+                    "What should the AI write? " +
+                    "Type an instruction above.";
+            }
+
+            return;
+        }
+
+        message =
+            "Write a long, well-structured document about: " +
+            instruction +
+            ". Use headings and sections, write in the " +
+            "same language as the instruction.";
+    }
+
+    /* Phase 5.1: no provider / no model → do not call
+       /chat (it would only return the no-provider
+       message as document text). */
+    if (!parseCustomModelValue(currentModel)) {
+        if (statusEl) {
+            statusEl.textContent =
+                loadCustomProviders().length
+                    ? "কোনো মডেল সিলেক্ট করা হয়নি — মডেল "
+                        + "পিকার থেকে provider বেছে মডেল "
+                        + "আইডি লিখো বা লিস্ট থেকে বাছো।"
+                    : "কোনো provider যোগ করা হয়নি — "
+                        + "Settings → Providers থেকে একটা "
+                        + "provider যোগ করো।";
+        }
+
+        return;
+    }
+
+    if (statusEl) {
+        statusEl.textContent = "AI লিখছে... ⏳";
+    }
+
+    const formData = makeFormData({
+        message,
+        history: "[]",
+        use_web_search: "false",
+        model: currentModel,
+        creativity: String(currentCreativity),
+        length: "long",
+    });
+
+    /* Phase 5: custom provider — see text chat. */
+    appendCustomProviderFields(formData);
+
+    appendAiPersonalization(formData);
+
+    let data = null;
+
+    try {
+        data = await apiRequest(
+            "/chat",
+            {
+                method: "POST",
+                body: formData,
+            }
+        );
+    } catch (error) {
+        if (statusEl) {
+            statusEl.textContent =
+                (error && error.message) ||
+                "AI লিখতে পারেনি।";
+        }
+
+        return;
+    }
+
+    const text =
+        (data && data.reply) || "";
+
+    if (!text.trim()) {
+        if (statusEl) {
+            statusEl.textContent =
+                "AI কিছু লেখেনি। আবার চেষ্টা করো।";
+        }
+
+        return;
+    }
+
+    if (improve) {
+        editor.value = text;
+    } else {
+        editor.value =
+            current.trim()
+                ? current + "\n\n" + text
+                : text;
+    }
+
+    if (statusEl) {
+        statusEl.textContent = improve
+            ? "Improved ✓ — review and Save."
+            : "Written ✓ — review and Save.";
+    }
+
+    saveCanvas(false);
+}
+
+
+/* ---------- Image generation dialog (Phase 4) ---------- */
+
+function openImageGenDialog() {
+    const dialog =
+        document.getElementById("imageGenDialog");
+
+    if (!dialog) {
+        return;
+    }
+
+    const editRow =
+        document.getElementById("imageGenEditRow");
+
+    const statusEl =
+        document.getElementById("imageGenStatus");
+
+    if (editRow) {
+        editRow.hidden = !selectedImage;
+    }
+
+    if (statusEl) {
+        statusEl.textContent = "";
+    }
+
+    dialog.hidden = false;
+
+    const input =
+        document.getElementById("imageGenPrompt");
+
+    if (input) {
+        input.focus();
+    }
+}
+
+function closeImageGenDialog() {
+    const dialog =
+        document.getElementById("imageGenDialog");
+
+    if (dialog) {
+        dialog.hidden = true;
+    }
+}
+
+async function runImageGen() {
+    const promptEl =
+        document.getElementById("imageGenPrompt");
+
+    const statusEl =
+        document.getElementById("imageGenStatus");
+
+    const prompt =
+        (promptEl && promptEl.value || "").trim();
+
+    if (!prompt) {
+        if (statusEl) {
+            statusEl.textContent =
+                "একটা prompt লেখো — কেমন ছবি চাও।";
+        }
+
+        return;
+    }
+
+    /* Phase 4.1: image editing is disabled on the free
+       Pollinations route (it cannot edit from a local
+       file), so only the prompt is sent. The edit checkbox
+       in the dialog is disabled with a Bengali note. */
+
+    if (statusEl) {
+        statusEl.textContent =
+            "Image বানানো হচ্ছে... ⏳";
+    }
+
+    const formData = new FormData();
+
+    formData.append("prompt", prompt);
+
+    let data = null;
+
+    try {
+        data = await apiRequest(
+            "/generate-image",
+            {
+                method: "POST",
+                body: formData,
+            }
+        );
+    } catch (error) {
+        if (statusEl) {
+            statusEl.textContent =
+                (error && error.message) ||
+                "Image বানানো যায়নি।";
+        }
+
+        return;
+    }
+
+    if (!data || !data.success) {
+        if (statusEl) {
+            statusEl.textContent =
+                (data && data.error) ||
+                "Image বানানো যায়নি।";
+        }
+
+        return;
+    }
+
+    closeImageGenDialog();
+
+    const chat = getCurrentChat();
+
+    addMessage(
+        "user",
+        "🖼️ " + prompt,
+        null,
+        true,
+        new Date().toISOString()
+    );
+
+    const aiElement = addMessage(
+        "ai",
+        "Generated image:",
+        data.image,
+        true,
+        new Date().toISOString()
+    );
+
+    const content =
+        aiElement &&
+        aiElement.querySelector(".message-content");
+
+    if (content) {
+        const row =
+            document.createElement("div");
+
+        row.className =
+            "generated-image-actions";
+
+        const downloadBtn =
+            document.createElement("button");
+
+        downloadBtn.type = "button";
+        downloadBtn.className = "artifact-tool-btn";
+        downloadBtn.textContent = "Download";
+
+        downloadBtn.addEventListener(
+            "click",
+            () => {
+                const link =
+                    document.createElement("a");
+
+                link.href = data.image;
+                link.download = "ms-gpt-image.png";
+
+                document.body.appendChild(link);
+                link.click();
+                link.remove();
+            }
+        );
+
+        row.appendChild(downloadBtn);
+        content.appendChild(row);
+    }
+
+    /* Keep a text-only trace in the chat history —
+       the image bytes themselves are NOT saved to D1. */
+    if (chat) {
+        chat.messages = chat.messages || [];
+
+        chat.messages.push({
+            role: "user",
+            content: "🖼️ " + prompt,
+            created_at: new Date().toISOString(),
+        });
+
+        chat.messages.push({
+            role: "assistant",
+            content: "[Image generated]",
+            created_at: new Date().toISOString(),
+        });
+
+        conversationHistory.push({
+            role: "user",
+            content: "🖼️ " + prompt,
+        });
+
+        conversationHistory.push({
+            role: "assistant",
+            content: "[Image generated]",
+        });
+
+        if (!privateModeEnabled) {
+            saveMessageToCloud(
+                chat.id,
+                "user",
+                "🖼️ " + prompt
+            );
+
+            saveMessageToCloud(
+                chat.id,
+                "assistant",
+                "[Image generated]"
+            );
+        }
+
+        cacheChats();
+        renderChatList();
+    }
+}
+
+
+/* ---------- Phase 4 wiring ---------- */
+
+(function p4Init() {
+    updateDeepResearchButton();
+
+    const deepResearchBtn =
+        document.getElementById("deepResearchBtn");
+
+    if (deepResearchBtn) {
+        deepResearchBtn.addEventListener(
+            "click",
+            () => {
+                toggleDeepResearch();
+                p4ClosePlusMenu();
+            }
+        );
+    }
+
+    const imageGenBtn =
+        document.getElementById("imageGenBtn");
+
+    if (imageGenBtn) {
+        imageGenBtn.addEventListener(
+            "click",
+            () => {
+                p4ClosePlusMenu();
+                openImageGenDialog();
+            }
+        );
+    }
+
+    /* Phase 5 — Live Voice Chat. */
+    const liveVoiceBtn =
+        document.getElementById("liveVoiceBtn");
+
+    if (liveVoiceBtn) {
+        liveVoiceBtn.addEventListener(
+            "click",
+            () => {
+                p4ClosePlusMenu();
+                openVoiceChatPanel();
+            }
+        );
+    }
+
+    const canvasBtn =
+        document.getElementById("canvasBtn");
+
+    if (canvasBtn) {
+        canvasBtn.addEventListener(
+            "click",
+            () => {
+                p4ClosePlusMenu();
+                openCanvas();
+            }
+        );
+    }
+
+    const paletteBtn =
+        document.getElementById("paletteBtn");
+
+    if (paletteBtn) {
+        paletteBtn.addEventListener(
+            "click",
+            () => {
+                if (p4PaletteOpen) {
+                    p4ClosePalette();
+                } else {
+                    p4OpenPalette();
+                }
+            }
+        );
+    }
+
+    if (p4PaletteEl) {
+        p4PaletteEl.addEventListener(
+            "click",
+            event => {
+                if (event.target === p4PaletteEl) {
+                    p4ClosePalette();
+                }
+            }
+        );
+    }
+
+    if (p4PaletteInput) {
+        p4PaletteInput.addEventListener(
+            "input",
+            p4RenderPalette
+        );
+
+        p4PaletteInput.addEventListener(
+            "keydown",
+            event => {
+                if (event.key === "ArrowDown") {
+                    event.preventDefault();
+
+                    p4PaletteSelected = Math.min(
+                        p4PaletteSelected + 1,
+                        p4PaletteItems.length - 1
+                    );
+
+                    p4MarkPaletteSelected();
+                } else if (event.key === "ArrowUp") {
+                    event.preventDefault();
+
+                    p4PaletteSelected = Math.max(
+                        p4PaletteSelected - 1,
+                        0
+                    );
+
+                    p4MarkPaletteSelected();
+                } else if (event.key === "Enter") {
+                    event.preventDefault();
+
+                    const item =
+                        p4PaletteItems[
+                            p4PaletteSelected
+                        ];
+
+                    if (item) {
+                        p4ClosePalette();
+                        item.run();
+                    }
+                } else if (event.key === "Escape") {
+                    event.preventDefault();
+                    p4ClosePalette();
+                }
+            }
+        );
+    }
+
+    document.addEventListener(
+        "keydown",
+        event => {
+            const isPaletteKey =
+                (event.ctrlKey || event.metaKey) &&
+                (event.key === "k" ||
+                    event.key === "K");
+
+            if (!isPaletteKey) {
+                return;
+            }
+
+            const tag =
+                event.target &&
+                event.target.tagName;
+
+            if (tag === "INPUT" || tag === "TEXTAREA") {
+                if (p4PaletteOpen) {
+                    event.preventDefault();
+                    p4ClosePalette();
+                }
+
+                return;
+            }
+
+            event.preventDefault();
+
+            if (p4PaletteOpen) {
+                p4ClosePalette();
+            } else {
+                p4OpenPalette();
+            }
+        }
+    );
+
+    const artifactClose =
+        document.getElementById("artifactClose");
+
+    if (artifactClose) {
+        artifactClose.addEventListener(
+            "click",
+            p4CloseArtifact
+        );
+    }
+
+    const artifactCopy =
+        document.getElementById("artifactCopy");
+
+    if (artifactCopy) {
+        artifactCopy.addEventListener(
+            "click",
+            async () => {
+                const artifact =
+                    p4Artifacts[p4ActiveArtifact];
+
+                if (!artifact) {
+                    return;
+                }
+
+                try {
+                    await navigator.clipboard.writeText(
+                        artifact.code
+                    );
+
+                    artifactCopy.textContent =
+                        "Copied ✓";
+
+                    setTimeout(
+                        () => {
+                            artifactCopy.textContent =
+                                "Copy code";
+                        },
+                        1500
+                    );
+                } catch (error) {
+                    artifactCopy.textContent =
+                        "Failed";
+                }
+            }
+        );
+    }
+
+    const previewToggle =
+        document.getElementById(
+            "artifactPreviewToggle"
+        );
+
+    if (previewToggle) {
+        previewToggle.addEventListener(
+            "click",
+            () => {
+                const artifact =
+                    p4Artifacts[p4ActiveArtifact];
+
+                const codeEl =
+                    document.getElementById(
+                        "artifactCode"
+                    );
+
+                const previewEl =
+                    document.getElementById(
+                        "artifactPreview"
+                    );
+
+                if (!artifact || !codeEl || !previewEl) {
+                    return;
+                }
+
+                if (previewEl.hidden) {
+                    previewEl.srcdoc = artifact.code;
+                    previewEl.hidden = false;
+                    codeEl.hidden = true;
+                    previewToggle.textContent = "Code";
+                } else {
+                    previewEl.hidden = true;
+                    codeEl.hidden = false;
+                    previewToggle.textContent =
+                        "Preview";
+                }
+            }
+        );
+    }
+
+    const canvasClose =
+        document.getElementById("canvasClose");
+
+    if (canvasClose) {
+        canvasClose.addEventListener(
+            "click",
+            closeCanvas
+        );
+    }
+
+    const canvasSave =
+        document.getElementById("canvasSave");
+
+    if (canvasSave) {
+        canvasSave.addEventListener(
+            "click",
+            () => saveCanvas(true)
+        );
+    }
+
+    const canvasExport =
+        document.getElementById("canvasExportPdf");
+
+    if (canvasExport) {
+        canvasExport.addEventListener(
+            "click",
+            p4PrintCanvas
+        );
+    }
+
+    const canvasWrite =
+        document.getElementById("canvasAiWrite");
+
+    if (canvasWrite) {
+        canvasWrite.addEventListener(
+            "click",
+            () => canvasAiWrite(false)
+        );
+    }
+
+    const canvasImprove =
+        document.getElementById("canvasAiImprove");
+
+    if (canvasImprove) {
+        canvasImprove.addEventListener(
+            "click",
+            () => canvasAiWrite(true)
+        );
+    }
+
+    const imageGenCancel =
+        document.getElementById("imageGenCancel");
+
+    if (imageGenCancel) {
+        imageGenCancel.addEventListener(
+            "click",
+            closeImageGenDialog
+        );
+    }
+
+    const imageGenGo =
+        document.getElementById("imageGenGo");
+
+    if (imageGenGo) {
+        imageGenGo.addEventListener(
+            "click",
+            runImageGen
+        );
+    }
+
+    const imageGenDialog =
+        document.getElementById("imageGenDialog");
+
+    if (imageGenDialog) {
+        imageGenDialog.addEventListener(
+            "click",
+            event => {
+                if (event.target === imageGenDialog) {
+                    closeImageGenDialog();
+                }
+            }
+        );
+    }
+})();
